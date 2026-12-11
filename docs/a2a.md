@@ -6,6 +6,9 @@ discovers it, sends a prompt, polls the task, or streams the result over HTTP
 and JSON-RPC 2.0. The extension keeps doing all DOM work; `a2a_server.py` only
 adds a thin, loopback-only HTTP layer in the same process as `bridge.py`.
 
+Per-provider modes, limits and observed behavior live in
+[`WEB_AI_CAPABILITIES.md`](WEB_AI_CAPABILITIES.md).
+
 ## Data flow
 
 ```
@@ -262,13 +265,129 @@ ZS_A2A_PORT=19000 ZS_A2A_TOKEN=my-token bash Linux_Start.sh
   socket, but a local process that connects can still interfere. See the Risks
   section of `docs/a2a-design.md`.
 
+## Supported local clients
+
+The A2A endpoint is meant for local coding harnesses: **Hermes** (primary),
+OpenCode, Freebuff, Claude Code and Antigravity. An A2A 1.0 client needs only the
+Agent Card, the bearer token and `SendMessage`; no adapter or protocol shim is
+needed. Hermes' `a2a` toolset was verified end to end: it fetches the v1.0 card,
+selects the JSONRPC interface from `supportedInterfaces`, sends
+`A2A-Version: 1.0`, and accepts the bare `Task` this server returns.
+
+### Hermes
+
+Register the bridge as a peer under `a2a_agents` in Hermes `config.yaml`:
+
+```yaml
+a2a_agents:
+  webmcp:
+    url: http://127.0.0.1:17614
+    auth:
+      type: bearer
+      token: "<contents of ~/.snapgent/a2a_token>"
+    timeout: 1800
+```
+
+`timeout` is in seconds and defaults to 120 in Hermes. Set it at or above
+`ZS_A2A_TIMEOUT_MS` (default 1800000 ms / 30 min); otherwise Hermes gives up on
+a slow provider while the task keeps running here. Then call `a2a_call` with
+`agent: webmcp`.
+
+**Hermes metadata gap.** The Hermes `a2a_call` plugin has been seen calling the
+server with no `metadata`, which drops provider and tier routing. Until that
+plugin is patched, pass metadata explicitly with the in-repo client:
+
+```
+python3 scripts/a2a_call.py "Review docs/a2a.md" --tier balanced --provider gemini
+```
+
+The helper always sends a `metadata` object (including `timeoutMs`) and accepts
+`--provider`, `--tier` and `--category`. It also exposes `tasks/cancel` and
+`tasks/orchestrate` through `--cancel` and `--orchestrate`.
+
+### Other harnesses
+
+Point the client at `http://127.0.0.1:17614`, read the bearer token from
+`~/.snapgent/a2a_token`, and send `SendMessage` with `metadata.provider` set to
+the web AI to use. Use a timeout of at least 600 seconds. The v0.3 method
+aliases are accepted as well.
+
+Routing may also be steered with capability metadata. All four flags are
+optional; omitting them keeps the default routing:
+
+```
+curl -s -X POST http://127.0.0.1:17614/ \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $ZS_A2A_TOKEN" \
+  -d '{
+    "jsonrpc": "2.0",
+    "id": 5,
+    "method": "SendMessage",
+    "params": {
+      "metadata": {
+        "needsVision": true,
+        "needsWeb": true,
+        "largeInput": true,
+        "avoidProviders": ["claude"]
+      },
+      "message": {
+        "messageId": "msg-4",
+        "role": "ROLE_USER",
+        "parts": [{"text": "Describe this screenshot and verify it against the live site."}]
+      }
+    }
+  }'
+```
+
+See `docs/model-routing.md` for the flags, their filter order, and the
+`capabilityFallback` behaviour when no provider qualifies.
+
+### Verified web AI modes
+
+The focused targets are Gemini 4 Hydrogen with thinking level High, DeepSeek
+with DeepThink and web Search on, and ChatGPT with Think on. Set the DeepSeek
+and ChatGPT modes in the site UI before starting the bridge. Gemini's adapter
+restores 4 Hydrogen + High at session startup; DeepSeek's adapter leaves Search
+as the user set it.
+
+## Fan-out
+
+`bridge.py` holds one queue lock per `metadata.provider`, not one global lock.
+Two tasks pinned to different providers run in parallel in their own chat tabs;
+two tasks for the same provider queue behind each other. Prompt ids own their
+result socket, so a reply from another tab cannot resolve a task. Enable
+`zsBackgroundSessions` (and reload the provider tabs) when fan-out runs while
+the harness tab is in front. The bridge still needs one extension socket, so
+the fan-out ceiling is the number of open provider tabs, not the number of
+HTTP callers.
+
+## Long tasks, cancel and orchestration
+
+- A single task can run for more than seven minutes. The default deadline is
+  30 minutes (`ZS_A2A_TIMEOUT_MS`, capped per task by `metadata.timeoutMs`).
+  `tasks/get` includes `status.progress.elapsedSeconds` while a task is
+  SUBMITTED or WORKING, so a poller can tell a live task from a dead one.
+- `tasks/cancel` (alias `CancelTask`) flips a live task to `TASK_STATE_CANCELED`
+  and a late bridge reply cannot overwrite that state. A terminal task cannot
+  be canceled. The browser tab may keep generating until it finishes; the
+  bridge already asks the extension to stop on its own deadline.
+- `tasks/orchestrate` (alias `Orchestrate`) runs one prompt on several pinned
+  providers in parallel and returns the first successful reply. It takes
+  `params.providers` (2–8 names) and the same `message`/`metadata` as
+  `SendMessage`. It relies on the bridge's per-provider fan-out, so two
+  different providers use two different chat tabs.
+
+```
+python3 scripts/a2a_call.py "Summarize this" --orchestrate gemini,deepseek
+```
+
 ## Testing
 
 Offline (no browser, no network):
 
 ```
-python3 -m unittest
-node snapgent-extension/test-a2a.js
+python3 -m unittest discover -s tests
+node snapgent-extension/tests/test-a2a.js
 ```
 
 Live, against the real providers through a running bridge and a CDP browser:

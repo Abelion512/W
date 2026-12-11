@@ -10,7 +10,7 @@
 
 [![License](https://img.shields.io/badge/LICENSE-GPL--3.0-FACC15?style=flat-square&labelColor=111111&logo=opensourceinitiative&logoColor=FACC15)](LICENSE)
 [![Manifest](https://img.shields.io/badge/MANIFEST-V3-FACC15?style=flat-square&labelColor=111111&logo=googlechrome&logoColor=FACC15)](https://developer.chrome.com/docs/extensions/develop/migrate/what-is-mv3/)
-[![Release](https://img.shields.io/badge/RELEASE-V3.9.5-FACC15?style=flat-square&labelColor=111111&logo=semanticrelease&logoColor=FACC15)](https://github.com/herdodp/snapgent-connector/releases/tag/V3.9.5)
+[![Release](https://img.shields.io/badge/RELEASE-V3.10.0-FACC15?style=flat-square&labelColor=111111&logo=semanticrelease&logoColor=FACC15)](https://github.com/herdodp/snapgent-connector/releases/tag/V3.10.0)
 [![CI](https://img.shields.io/github/actions/workflow/status/Abelion512/webmcp/tests.yml?branch=linux-stability&label=CI&style=flat-square&labelColor=111111&logo=githubactions&logoColor=FACC15)](https://github.com/Abelion512/webmcp/actions/workflows/tests.yml)
 [![MCP](https://img.shields.io/badge/PROTOCOL-MCP-FACC15?style=flat-square&labelColor=111111&logo=modelcontextprotocol&logoColor=FACC15)](https://modelcontextprotocol.io/)
 
@@ -76,44 +76,6 @@ To delegate a prompt to the same chat from a local A2A client, see `docs/a2a.md`
 
 ---
 
-## Snapgent App (standalone, Windows)
-
-Prefer not to load an extension or run the bridge yourself? **Snapgent App** is a standalone desktop app (Electron) with a built-in AI browser, a toolbar, and the bridge built in. It needs no Chrome/Edge, no `start.bat`, no Python and no Node.js.
-
-**Download** (`app-v0.1.1`): [Releases > app-v0.1.1](https://github.com/herdodp/snapgent-connector/releases/tag/app-v0.1.1)
-
-| File | Use |
-|---|---|
-| `Snapgent.Setup.0.1.1.exe` | Installer (recommended) |
-| `Snapgent.Setup.0.1.1.exe.blockmap` | Update metadata, not needed for a normal install |
-
-**How to use**
-
-1. Install and open Snapgent. It opens `claude.ai` inside the app and keeps your login in its own profile.
-2. Click the workspace button in the toolbar and choose your project folder.
-3. Chat as usual. The agent bar appears on the page and runs the commands in the selected folder.
-
-**Known limitations (0.1.1)**
-
-- The exe is **not code-signed**, so Windows SmartScreen may warn. Click **More info**, then **Run anyway**.
-- **Google sign-in has not been fully tested.** If it fails, log in with email and password on the Claude page.
-- Windows only. The default Electron icon is still used.
-
-**Build from source**
-
-The source is in [`snapgent-app/`](snapgent-app). It carries its own copy of the extension code (`snapgent-app/extension`), separate from `snapgent-extension/`.
-
-```
-cd snapgent-app
-npm install
-npm start        # run in development
-npm run dist     # build the Windows installer into dist/
-```
-
-`snapgent-app/bin/vscode_mcp.exe` is not stored in Git. Build it from `snapgent-app/mcp/vscode_mcp.py` with PyInstaller (see `vscode_mcp.spec`) and place it in `snapgent-app/bin/` before running `npm run dist`.
-
----
-
 ## `02` &nbsp; Supported AI providers
 
 | Provider | URL | Status | Notes |
@@ -147,7 +109,7 @@ npm run dist     # build the Windows installer into dist/
 
 **① Load the extension**
 
-1. Download and extract the [latest SnapgentV3 release](https://github.com/herdodp/snapgent-connector/releases/tag/V3.9.5).
+1. Download and extract the [latest SnapgentV3 release](https://github.com/herdodp/snapgent-connector/releases/tag/V3.10.0).
 2. Open `edge://extensions` (Edge) or `chrome://extensions` (Chrome).
 3. Enable **Developer mode**.
 4. Click **Load unpacked** and select the `snapgent-extension` folder.
@@ -265,7 +227,12 @@ The extension is split into a **provider-agnostic core** and **per-site provider
 ```
 core/config.js              system prompt, feedback, tool categories
 core/parser.js              snapgentV3 command parsing
-core/main.js                agent loop, UI, session state
+core/guard.js               retry, heartbeat, and scroll policy
+core/channel.js             runtime messaging, stale-extension detection, status polling
+core/dom-engine.js          DOM waiting, hidden-tab parking, submission, response stream
+core/a2a-runner.js          A2A prompt lifecycle, cancellation, chunk emission
+core/ui-controller.js       overlay bar, menus, settings popups, theme, banners
+core/main.js                agent loop, tool execution, camouflage, session state
 providers/<site>.js         site-specific selectors and chat integration
 background.js               WebSocket connection to the local bridge
 manifest.json               browser permissions and content scripts
@@ -287,16 +254,29 @@ snapgent-full/
 │   ├── manifest.json          # Manifest V3 configuration
 │   └── test-*.js              # Smoke tests
 ├── assets/                    # Project images
+├── docs/                      # Design, security/ops, and code standards
+├── scripts/                   # One-off tooling
+├── a2a_server.py              # A2A HTTP facade over bridge.submit_prompt
+├── harness_loop.py            # Harness-owned A2A retry loop
+├── context_sandbox.py         # Per-task context file sandbox
 ├── setup-config.py            # Configures the Linux workspace MCP server
 ├── config.json                # Generated locally by launchers (not tracked)
 ├── Linux_Start.sh             # Linux bridge launcher
 ├── switch-project.sh          # Switch a running bridge's workspace root
 ├── bridge.py                  # Cross-platform Python MCP bridge
 ├── bridge_auth.py             # Handshake policy: origin allowlist, token file, rotation
-├── requirements.txt           # Pinned websockets range for the bridge
+├── requirements.txt           # Pinned runtime dependency (websockets)
+├── requirements-dev.txt       # Test/static-check dependencies
+├── pyproject.toml             # pytest config
+├── .editorconfig              # Formatting baseline
 ├── workspace_mcp.py           # Workspace MCP server source (30 workspace tools)
 ├── tests/                     # Unit/protocol tests (pytest or unittest)
 │   ├── test_bridge.py         # MCP bridge protocol tests
+│   ├── test_a2a_server.py     # A2A facade tests
+│   ├── test_harness_loop.py   # Harness loop tests
+│   ├── test_context_sandbox.py / test_sandbox_hardening.py
+│   ├── test_overlay_responsive.py / test_project_switch.py
+│   ├── test_audit_regressions.py  # Audit regression tests
 │   ├── test_setup_config.py   # MCP setup helper tests
 │   └── test_workspace_mcp.py  # Workspace MCP server tests
 ├── e2e/                       # Live end-to-end scripts (need a real bridge/browser)
@@ -305,6 +285,12 @@ snapgent-full/
 │   └── a2a_matrix_live.py     # Per-provider A2A matrix, cold + warm rounds
 └── sync-upstream.sh           # Sync with upstream, keeping purged paths deleted
 ```
+
+Key design docs: [`docs/a2a-design.md`](docs/a2a-design.md),
+[`docs/harness-loop.md`](docs/harness-loop.md),
+[`docs/context-sandbox.md`](docs/context-sandbox.md),
+[`docs/linux-stability.md`](docs/linux-stability.md), and
+[`docs/security-and-ops.md`](docs/security-and-ops.md).
 
 ---
 
@@ -333,7 +319,7 @@ how to diagnose a running bridge (including opt-in JSON logging with
 are in [`docs/code-standards.md`](docs/code-standards.md).
 
 Tests: `/usr/bin/python3 -m pytest -q` (Python), `node
-snapgent-extension/test-*.js` (extension stub-DOM), and
+snapgent-extension/tests/test-*.js` (extension stub-DOM), and
 `/usr/bin/python3 e2e/e2e_live.py` (live bridge + subprocess).
 GitHub Actions runs the same suites on every push/PR. The pairing and rotation
 handshake needs a real browser, so it has its own manual smoke:
@@ -363,6 +349,6 @@ per provider.
 
 **Built for creators who want to spend more time making.**
 
-[Latest release V3.9.5](https://github.com/herdodp/snapgent-connector/releases/tag/V3.9.5) · [Issues](https://github.com/herdodp/snapgent-connector/issues) · [License](LICENSE)
+[Latest release V3.10.0](https://github.com/herdodp/snapgent-connector/releases/tag/V3.10.0) · [Issues](https://github.com/herdodp/snapgent-connector/issues) · [License](LICENSE)
 
 </div>

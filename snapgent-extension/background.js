@@ -8,8 +8,13 @@
 // even when the bridge is offline. The agentic loop must never hang waiting.
 
 // Classic service worker (no "type": "module"), so shared code is pulled in with
-// importScripts. core/pairing.js builds the handshake URL and classifies closes.
-importScripts("core/pairing.js");
+// importScripts. core/pairing.js builds the handshake URL and classifies closes;
+// core/guard.js holds the shared heartbeat/retry policy (upstream 0110dec).
+// Guard the calls so Node stub-DOM tests can evaluate this file without a worker.
+if (typeof importScripts === "function") {
+  importScripts("core/pairing.js");
+  if (typeof ZSGuard === "undefined") importScripts("core/guard.js");
+}
 
 const PORT = 17613;
 const URL = `ws://127.0.0.1:${PORT}`;
@@ -35,6 +40,9 @@ const CATEGORY_TIER = {
   classify: "light",
   "code-edit": "balanced",
   debug: "balanced",
+  realtime: "balanced",
+  chat: "light",
+  orchestrate: "deep",
   review: "deep",
   architecture: "deep",
   security: "deep",
@@ -56,7 +64,8 @@ const CATEGORY_PROVIDERS = {
   chat: ["rudder", "mistral", "gemini"],
   orchestrate: ["chatgpt", "claude", "kimi"],
 };
-// Declared complexity beats the category default when both are present.
+// A category's provider list outranks complexity on purpose; see docs/model-routing.md.
+// Complexity only picks the tier when no category list applies.
 const COMPLEXITY_TIER = { low: "light", medium: "balanced", high: "deep" };
 const PROVIDER_HOSTS = {
   deepseek: ["chat.deepseek.com"],
@@ -76,23 +85,125 @@ const PROVIDER_HOSTS = {
   manus: ["manus.im"],
 };
 
+// Capabilities for A2A metadata filters. Source: docs/WEB_AI_CAPABILITIES.md.
+const PROVIDER_CAPABILITIES = {
+  gemini:   { vision: true,  webSearch: false, largeInput: false },
+  glm:      { vision: true,  webSearch: false, largeInput: false },
+  kimi:     { vision: true,  webSearch: false, largeInput: false },
+  meta:     { vision: true,  webSearch: false, largeInput: false },
+  arena:    { vision: true,  webSearch: false, largeInput: true },
+  chatgpt:  { vision: false, webSearch: true,  largeInput: false },
+  claude:   { vision: false, webSearch: false, largeInput: false },
+  grok:     { vision: false, webSearch: true,  largeInput: false },
+  mistral:  { vision: false, webSearch: true,  largeInput: false },
+  rudder:   { vision: false, webSearch: false, largeInput: false },
+  ptero:    { vision: false, webSearch: false, largeInput: false },
+  // Vision is a per-model DOM getter in the content script, unknowable here.
+  deepseek: { vision: false, webSearch: true,  largeInput: true },
+  qwen:     { vision: false, webSearch: false, largeInput: true },
+  manus:    { vision: false, webSearch: false, largeInput: false },
+};
+
+// ── usage-limit aware routing ──────────────────────────────────────────────
+// A provider that reports a quota / rate-limit / free-tier block is sidelined
+// for one cooldown window. The static ladder then falls through to the next
+// open tab instead of sending every later task into the same dead provider.
+// An explicit `provider` pin still wins: callers that test a specific site
+// must be able to see its limit message for themselves.
+const LIMIT_RE = /(quota|rate.?limit|too many requests|free tier|limit reached|usage limit|daily limit|try again in|resets? (?:in|at)|captcha|sign in to continue)/i;
+const LIMIT_COOLDOWN_MS = 60 * 60 * 1000;
+const limitedUntil = new Map(); // provider -> epoch ms
+
+function markProviderLimited(provider, error) {
+  if (!provider || !LIMIT_RE.test(String(error || ""))) return false;
+  limitedUntil.set(provider, Date.now() + LIMIT_COOLDOWN_MS);
+  try {
+    const plain = Object.fromEntries(limitedUntil);
+    const stored = chrome.storage.local.set({ limitedUntil: plain });
+    if (stored && typeof stored.catch === "function") stored.catch(() => {});
+  } catch (e) { /* storage unavailable: in-memory cooldown still applies */ }
+  return true;
+}
+
+function isProviderLimited(provider, now = Date.now()) {
+  const until = limitedUntil.get(provider) || 0;
+  if (until <= now) { limitedUntil.delete(provider); return false; }
+  return true;
+}
+
+// Hydrate the cooldown across MV3 worker evictions (best effort: routing works
+// without it, it just forgets recent limits after a restart).
+try {
+  const got = chrome.storage.local.get("limitedUntil", (r) => {
+    const saved = r && r.limitedUntil;
+    if (saved && typeof saved === "object") {
+      for (const [k, v] of Object.entries(saved)) {
+        if (typeof v === "number" && v > Date.now()) limitedUntil.set(k, v);
+      }
+    }
+  });
+  if (got && typeof got.then === "function") {
+    got.then((r) => {
+      const saved = r && r.limitedUntil;
+      if (saved && typeof saved === "object") {
+        for (const [k, v] of Object.entries(saved)) {
+          if (typeof v === "number" && v > Date.now()) limitedUntil.set(k, v);
+        }
+      }
+    }).catch(() => {});
+  }
+} catch (e) { /* no storage in this context */ }
+
 function routeFor(metadata) {
   const m = metadata && typeof metadata === "object" ? metadata : {};
   // Explicit pin first: one provider, no fallback chain. Used by callers that
   // need a specific site (an A/B comparison, or a provider the harness knows is
   // free), and by the live test harness to reach each provider in turn.
   const pinned = String(m.provider || "").toLowerCase();
-  if (PROVIDER_HOSTS[pinned]) return { tier: "pinned", providers: [pinned] };
   const tier = String(m.modelTier || "").toLowerCase();
-  if (TIER_PROVIDERS[tier]) return { tier, providers: TIER_PROVIDERS[tier] };
   const category = String(m.taskCategory || "").toLowerCase();
-  if (CATEGORY_PROVIDERS[category]) {
-    return { tier: CATEGORY_TIER[category] || "balanced", providers: CATEGORY_PROVIDERS[category] };
-  }
   const complexity = String(m.complexity || "").toLowerCase();
-  const derived = COMPLEXITY_TIER[complexity] || CATEGORY_TIER[category];
-  if (derived) return { tier: derived, providers: TIER_PROVIDERS[derived] };
-  return null;
+  // Base chain: pin > modelTier > category > complexity. Same as before.
+  let baseRoute = null;
+  if (PROVIDER_HOSTS[pinned]) baseRoute = { tier: "pinned", providers: [pinned] };
+  else if (TIER_PROVIDERS[tier]) baseRoute = { tier, providers: TIER_PROVIDERS[tier] };
+  else if (CATEGORY_PROVIDERS[category]) {
+    baseRoute = { tier: CATEGORY_TIER[category] || "balanced", providers: CATEGORY_PROVIDERS[category] };
+  } else {
+    const derived = COMPLEXITY_TIER[complexity] || CATEGORY_TIER[category];
+    if (derived) baseRoute = { tier: derived, providers: TIER_PROVIDERS[derived] };
+  }
+  if (!baseRoute) return null;
+
+  // Sidelining happens BEFORE capability filters so the shortened chain is the
+  // one capability filtering operates on. If every provider in the chain is
+  // limited, keep the original chain: a visible limit message beats silence.
+  if (baseRoute.tier !== "pinned") {
+    const available = baseRoute.providers.filter((id) => !isProviderLimited(id));
+    if (available.length) baseRoute = { ...baseRoute, providers: available };
+  }
+
+  const needsVision = m.needsVision === true;
+  const needsWeb = m.needsWeb === true;
+  const largeInput = m.largeInput === true;
+  const avoid = m.avoidProviders;
+  const hasAvoid = Array.isArray(avoid) && avoid.length > 0;
+  if (!needsVision && !needsWeb && !largeInput && !hasAvoid) return baseRoute;
+
+  const avoided = new Set(hasAvoid ? avoid.map((id) => String(id).toLowerCase()) : []);
+  const baseProviders = baseRoute.providers;
+  const filtered = baseProviders.filter((id) => {
+    const caps = PROVIDER_CAPABILITIES[id] || {};
+    if (needsVision && caps.vision !== true) return false;
+    if (needsWeb && caps.webSearch !== true) return false;
+    if (largeInput && caps.largeInput !== true) return false;
+    if (avoided.has(id)) return false;
+    return true;
+  });
+  if (filtered.length === 0) {
+    return { ...baseRoute, providers: baseProviders, capabilityFallback: true };
+  }
+  return { ...baseRoute, providers: filtered };
 }
 
 // The only place a provider tab is chosen from a route. Returns null when no
@@ -109,12 +220,54 @@ function tabForRoute(tabs, route) {
 
 const RECONNECT_MIN = 1000;
 const RECONNECT_MAX = 5000;
-const HEARTBEAT_MS = 10000;
+// Heartbeat is driven by the MV3 chrome.alarms "zs-keepalive" (30s) alarm.
 // If no message (incl. pong) arrives within this window while we believe we're
 // connected, the socket is half-open: force a reconnect instead of letting
-// pending requests slowly time out.
-const STALE_SOCKET_MS = 25000;
+// pending requests slowly time out. Kept at 60s so a very large frame in flight
+// (big project data) does not delay the pong past the limit and cause a false
+// reconnect. Must stay below the bridge ping_timeout (90s).
+const STALE_SOCKET_MS = 60000;
 const REQUEST_TIMEOUT_DEFAULT = 130000; // a bit above the 120s tool timeout
+// Cheap probe types (liveness pings, status reads) must not inherit the full
+// tool budget: a local bridge answers in single-digit milliseconds, so waiting
+// two minutes for a ping only delays the "offline" report the UI needs.
+//
+// MEASURED on a live bridge (v3.9.4, port 17613, 16 Nov 2026), including the
+// worst case of a target server that is NOT connected:
+//
+//   ping              0.4 ms     list_tools                   2.3 ms (0.8 ms again)
+//   get_tools         0.4 ms     get_tools(roblox, offline)   0.3 ms
+//   capabilities      0.3 ms     studio_status               46.3 ms (0.2 ms again)
+//   list_mcp_servers  0.8 ms     get_servers                  0.5 ms
+//
+// The slowest observed answer is one cold studio_status at 46 ms - three orders
+// of magnitude below the 6000 ms cap. A false timeout therefore needs a bridge
+// that is genuinely stuck, which is exactly what the cap is meant to surface.
+const FAST_TIMEOUT = 6000;
+// Probes the bridge answers instantly (single-digit ms on a healthy local
+// socket). They must not inherit the full tool budget, otherwise the loop sits
+// waiting two minutes just to learn the bridge is offline.
+const FAST_TYPES = new Set([
+  "ping", "studio_status", "list_mcp_servers", "get_servers",
+  "list_tools", "get_tools", "capabilities",
+]);
+// How long to wait for a socket that is not open before declaring it offline.
+// The reconnect ceiling is 2s and connecting to a LOCAL socket takes a few ms,
+// so a healthy bridge reconnects well inside this window; waiting longer is
+// exactly the "bridge is unreachable" delay users complained about.
+//
+// DELIBERATELY shorter than the 4314 ms measured for a socket that was MID-
+// RECONNECT: the first probe is expected to lose that race, and runTool's
+// preflight allows one more attempt.
+//
+// Be precise about what the two attempts cover. The 8000 ms in the preflight is
+// only the RACE timeout around bg({type:"ping"}); the second ping still waits at
+// most CONNECT_WAIT_MS (2.5 s) for the socket itself. So the two attempts spend
+// roughly 2 x 2.5 s = 5 s waiting on the connection, which is what makes the
+// measured 4.3 s case land on the retry. Without the retry, blocking the FIRST
+// attempt for 4.3 s would tax every ordinary cold start to cover a case the
+// second attempt already handles.
+const CONNECT_WAIT_MS = 2500;
 
 let ws = null;
 let connected = false;
@@ -124,7 +277,7 @@ let bridgeToken = null; // cached chrome.storage value; null = not read yet
 let connecting = false;
 let reconnectDelay = RECONNECT_MIN;
 let reconnectTimer = null;
-let heartbeatTimer = null;
+const connectionWaiters = new Set();
 let lastMessageAt = 0; // timestamp of the last frame received from the bridge
 let nextId = 1;
 const pending = new Map(); // id -> {resolve, timer}
@@ -181,11 +334,20 @@ function readBridgeToken() {
 // default `authRequired = false` and redial a bridge that already refused us.
 let lastUsage = null;
 const authReady = new Promise((resolve) => {
-  chrome.storage.local.get([AUTH_STATE_KEY, "lastUsage"], (stored) => {
-    authRequired = !!(stored && stored[AUTH_STATE_KEY]);
-    lastUsage = (stored && stored.lastUsage) || null;
-    resolve();
-  });
+  // Mirror readBridgeToken's timeout: a storage callback that never fires must
+  // not block every future dial for the life of the worker.
+  let settled = false;
+  const finish = () => { if (!settled) { settled = true; resolve(); } };
+  setTimeout(finish, 2000);
+  try {
+    chrome.storage.local.get([AUTH_STATE_KEY, "lastUsage"], (stored) => {
+      authRequired = !!(stored && stored[AUTH_STATE_KEY]);
+      lastUsage = (stored && stored.lastUsage) || null;
+      finish();
+    });
+  } catch {
+    finish();
+  }
 });
 
 async function connect() {
@@ -217,7 +379,7 @@ async function connect() {
     reconnectDelay = RECONNECT_MIN;
     lastMessageAt = Date.now();
     log("connected to bridge");
-    startHeartbeat();
+    flushConnectionWaiters();
     broadcastStatus();
     refreshBridgeStatus();
   };
@@ -245,7 +407,8 @@ async function connect() {
     bridgeVersion = null;
     bridgeStatusCache = null;
     bridgeStatusAt = 0;
-    stopHeartbeat();
+    // A dropped socket will never deliver prompt_result or cancel_prompt.
+    promptTabs.clear();
     failAllPending("bridge connection closed");
     broadcastStatus();
     // 1008 is the bridge refusing our token, and redialling just repeats the
@@ -272,45 +435,64 @@ function scheduleReconnect() {
   reconnectDelay = Math.min(reconnectDelay * 1.7, RECONNECT_MAX);
 }
 
-function startHeartbeat() {
-  stopHeartbeat();
-  heartbeatTimer = setInterval(() => {
-    if (connected) {
-      // Half-open socket: the WS still reports OPEN but nothing comes through.
-      // The pong (and every other frame) refreshes lastMessageAt; if it has
-      // gone stale, drop the dead socket so onclose triggers a reconnect.
-      if (lastMessageAt && Date.now() - lastMessageAt > STALE_SOCKET_MS) {
+function flushConnectionWaiters() {
+  for (const fn of [...connectionWaiters]) {
+    connectionWaiters.delete(fn);
+    try { fn(); } catch {}
+  }
+}
+
+// Driven by the MV3 chrome.alarms "zs-keepalive" alarm (no setInterval).
+function runHeartbeatTick() {
+  if (!connected || !ws || ws.readyState !== WebSocket.OPEN) return;
+  // Shared rule from core/guard.js: elapsed time alone is not proof of a dead
+  // socket (an idle MV3 worker is suspended). Probe first, close only when no
+  // pong arrives. The rule is imported, not copied, so tests pin what runs.
+  const decision = (typeof ZSGuard !== "undefined" && ZSGuard.heartbeatDecision)
+    ? ZSGuard.heartbeatDecision({ lastMessageAt, staleMs: STALE_SOCKET_MS })
+    : { shouldProbe: false };
+  if (decision.shouldProbe) {
+    send({ type: "ping" }, 4000).then((pong) => {
+      const answered = !!(pong && (pong.type === "pong" || pong.ok));
+      const final = ZSGuard.heartbeatDecision({
+        lastMessageAt, staleMs: STALE_SOCKET_MS, pongAnswered: answered,
+      });
+      if (final.close) {
         log("socket stale, forcing reconnect");
         try { ws.close(); } catch {}
-        return;
       }
-      // Keeps the MV3 service worker alive AND detects a half-open socket.
-      send({ type: "ping" }).catch(() => {});
-      refreshStudioStatus();
-    }
-  }, HEARTBEAT_MS);
+    }).catch(() => {
+      const final = ZSGuard.heartbeatDecision({
+        lastMessageAt, staleMs: STALE_SOCKET_MS, pongAnswered: false,
+      });
+      if (final.close) {
+        log("socket stale, forcing reconnect");
+        try { ws.close(); } catch {}
+      }
+    });
+    return;
+  }
+  try { ws.send(JSON.stringify({ type: "ping", id: `ka-${Date.now()}` })); } catch {}
+  if (lastMessageAt > 0) setTimeout(refreshStudioStatus, 0);
 }
 
-function stopHeartbeat() {
-  clearInterval(heartbeatTimer);
-  heartbeatTimer = null;
-}
-
-// Resolve once the socket is OPEN, or false after `timeout` ms.
+// Resolve once the socket is OPEN, or false after `timeout` ms (event-driven).
 function waitForConnection(timeout = 8000) {
+  if (connected && ws && ws.readyState === WebSocket.OPEN) return Promise.resolve(true);
+  connect().catch(() => {}); // nudge a (re)connection - important after a worker wake-up
   return new Promise((resolve) => {
-    if (connected && ws && ws.readyState === WebSocket.OPEN) return resolve(true);
-    connect(); // nudge a (re)connection - important after a worker wake-up
-    const t0 = Date.now();
-    const iv = setInterval(() => {
-      if (connected && ws && ws.readyState === WebSocket.OPEN) {
-        clearInterval(iv);
-        resolve(true);
-      } else if (Date.now() - t0 > timeout) {
-        clearInterval(iv);
-        resolve(false);
-      }
-    }, 100);
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      connectionWaiters.delete(onOpen);
+      resolve(ok);
+    };
+    const onOpen = () => finish(true);
+    const timer = setTimeout(() => finish(!!(connected && ws && ws.readyState === WebSocket.OPEN)), timeout);
+    connectionWaiters.add(onOpen);
+    if (connected && ws && ws.readyState === WebSocket.OPEN) finish(true);
   });
 }
 
@@ -318,30 +500,41 @@ function waitForConnection(timeout = 8000) {
 async function send(obj, timeout = REQUEST_TIMEOUT_DEFAULT) {
   // The MV3 service worker can be suspended; the first message after a wake-up
   // arrives before the socket has re-opened. Wait for it instead of failing -
-  // otherwise Kimi wrongly hears "bridge offline".
+  // otherwise Kimi wrongly hears "bridge offline". Probe types fail fast so the
+  // loop learns "offline" quickly instead of staring at a spinner; a real tool
+  // run still waits the longer budget.
+  const fast = FAST_TYPES.has(obj && obj.type);
   if (!connected || !ws || ws.readyState !== WebSocket.OPEN) {
-    await waitForConnection(8000);
+    await waitForConnection(fast ? CONNECT_WAIT_MS : 8000);
   }
   return new Promise((resolve) => {
     if (!connected || !ws || ws.readyState !== WebSocket.OPEN) {
-      resolve({ ok: false, kind: "disconnected", error: "bridge not connected" });
+      resolve({ ok: false, kind: "disconnected", sent: false, error: "bridge not connected" });
       return;
     }
     const id = nextId++;
     const payload = { ...obj, id };
+    // A probe the bridge answers in milliseconds must not inherit the full tool
+    // budget; otherwise "offline" takes two minutes to surface.
+    const effectiveTimeout = fast ? Math.min(timeout, FAST_TIMEOUT) : timeout;
     const timer = setTimeout(() => {
       if (pending.has(id)) {
         pending.delete(id);
         resolve({ ok: false, kind: "timeout", error: "bridge did not respond in time" });
       }
-    }, timeout);
-    pending.set(id, { resolve, timer });
+    }, effectiveTimeout);
+    pending.set(id, { resolve, timer, sent: false });
     try {
       ws.send(JSON.stringify(payload));
+      // Past this line the bridge may already have executed the request. A
+      // caller that retries has to know the difference: retrying a write_file
+      // or a git_commit that did land would apply it twice.
+      const entry = pending.get(id);
+      if (entry) entry.sent = true;
     } catch (e) {
       clearTimeout(timer);
       pending.delete(id);
-      resolve({ ok: false, kind: "disconnected", error: String(e) });
+      resolve({ ok: false, kind: "disconnected", sent: false, error: String(e) });
     }
   });
 }
@@ -500,7 +693,7 @@ function handleBridgeMessage(msg) {
 // content script answers later via an "a2a_result" runtime message. An MV3
 // worker eviction between the two hops is expected and handled by reconnect.
 // promptId → tabId, so a bridge-side timeout can reach the right tab. Bounded:
-// a result or a cancel removes the entry, and stale ones expire.
+// a result or a cancel removes the entry, and a dropped socket clears the rest.
 const promptTabs = new Map();
 function cancelPrompt(promptId) {
   const tabId = promptTabs.get(promptId);
@@ -576,7 +769,10 @@ function resolvePending(id, value) {
 function failAllPending(reason) {
   for (const [, p] of pending) {
     clearTimeout(p.timer);
-    p.resolve({ ok: false, kind: "disconnected", error: reason });
+    // `sent` tells the caller whether the frame left the extension. A request
+    // still waiting on waitForConnection never reached the bridge, so it is
+    // safe to re-send; one that had gone out may already have run.
+    p.resolve({ ok: false, kind: "disconnected", sent: !!p.sent, error: reason });
   }
   pending.clear();
 }
@@ -615,7 +811,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       case "status":
         // Self-heal after a worker wake-up, but never while parked on a refused
         // token: an open tab polls this every 5 s and would redial each time.
-        if (!connected && !authRequired) connect();
+        if (!connected && !authRequired) connect().catch(() => {});
         else refreshBridgeStatus(); // stale-guarded (5 s), fire-and-forget
         if (bridgeToken === null) bridgeToken = await readBridgeToken();
         sendResponse(statusObj());
@@ -623,6 +819,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       case "bridge_status":
         await refreshBridgeStatus(true);
         break;
+      // Liveness probe for the content script: a healthy bridge answers in
+      // milliseconds. Without this case a ping fell through to "unknown
+      // message", which callers read as a bridge outage.
+      case "ping": {
+        const r = await send({ type: "ping" }, FAST_TIMEOUT);
+        sendResponse(r && (r.type === "pong" || r.ok)
+          ? { ok: true }
+          : { ok: false, kind: (r && r.kind) || "no_pong", error: (r && r.error) || "bridge did not answer the ping" });
+        break;
+      }
       case "list_tools": {
         // Prefer a live refresh; fall back to cache so the loop never stalls.
         // 10s, not 25s: a catalogue request only blocks this long when one of the
@@ -637,7 +843,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       case "call_tool": {
         const timeout = (msg.timeout || 120000) + 10000;
         const r = await send(
-          { type: "call_tool", name: msg.name, arguments: msg.arguments, timeout: msg.timeout, server: msg.server },
+          { type: "call_tool", name: msg.name, arguments: msg.arguments, timeout: msg.timeout, server: msg.server, promptId: msg.promptId },
           timeout
         );
         sendResponse(r);
@@ -685,8 +891,24 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           ok: !!msg.ok,
           error: msg.ok ? "" : String(msg.error || "").slice(0, 120),
         });
+        if (!msg.ok) {
+          markProviderLimited(lastUsage && lastUsage.provider, msg.error);
+        }
         await send({ type: "prompt_result", prompt_id: msg.promptId,
                      ok: !!msg.ok, text: msg.text || "", error: msg.error || "" }, 15000);
+        sendResponse({ ok: true });
+        break;
+      }
+      case "a2a_chunk": {
+        if (msg.promptId && msg.text && ws && ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify({
+              type: "prompt_chunk",
+              prompt_id: msg.promptId,
+              text: String(msg.text),
+            }));
+          } catch {}
+        }
         sendResponse({ ok: true });
         break;
       }
@@ -695,7 +917,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         authRequired = false; // the popup may have just saved a valid token
         chrome.storage.local.remove(AUTH_STATE_KEY);
         bridgeToken = null; // re-read: the popup may have just saved a token
-        connect();
+        connect().catch(() => {});
         sendResponse({ ok: true });
         break;
       default:
@@ -710,4 +932,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);
 
-connect();
+// MV3 service-worker keepalive for long sessions (Brave suspends idle workers).
+if (typeof chrome !== "undefined" && chrome.alarms) {
+  try {
+    chrome.alarms.create("zs-keepalive", { periodInMinutes: 0.5 });
+    chrome.alarms.onAlarm.addListener((alarm) => {
+      if (!alarm || alarm.name !== "zs-keepalive") return;
+      if (!connected && !authRequired) connect().catch(() => {});
+      else runHeartbeatTick();
+    });
+  } catch {}
+}
+
+connect().catch(() => {});

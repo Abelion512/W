@@ -8,9 +8,39 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import bridge
+
+
+class WebSearchPiiGuardTests(unittest.TestCase):
+    def test_blocks_pii_when_web_search_is_intended(self):
+        violations = bridge.web_search_pii_violations(
+            "Search the web for jane.doe@example.com and report what you find."
+        )
+        self.assertIn("email address", violations)
+
+    def test_allows_same_pii_without_search_intent(self):
+        self.assertEqual(
+            bridge.web_search_pii_violations("Summarize jane.doe@example.com in the file."),
+            [],
+        )
+
+    def test_metadata_flag_forces_guard(self):
+        violations = bridge.web_search_pii_violations(
+            "Look up this account: sk-abcdefghijklmnopqrst", {"webSearch": True}
+        )
+        self.assertIn("API token or key", violations)
+
+    def test_submit_prompt_refuses_pii_web_search_without_connecting(self):
+        async def run():
+            manager = bridge.Bridge()
+            result = await manager.submit_prompt(
+                "Please search online for john.doe@example.com", 5
+            )
+            self.assertFalse(result["ok"])
+            self.assertIn("HARD STOP", result["error"])
+        asyncio.run(run())
 
 
 def _close_code(error):
@@ -324,6 +354,44 @@ class BridgeAuthTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(bridge.token_matches("\u00e9", "\u00e9"))
         self.assertFalse(bridge.token_matches("\ud800", "secret"))  # lone surrogate
 
+    def test_empty_token_file_is_regenerated_not_disabled(self):
+        """An empty token file must not silently turn token auth off."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "bridge_token"
+            path.write_text("\n", encoding="utf-8")
+            token, _ = bridge.load_or_create_token(path, "bridge token")
+            self.assertIsInstance(token, str)
+            self.assertTrue(token)
+            self.assertEqual(path.read_text(encoding="utf-8").strip(), token)
+
+    def test_stale_token_temp_file_does_not_block_rotation(self):
+        """A leftover .tmp-<pid> file must not make every rotation fail."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "bridge_token"
+            stale = path.with_name(f"{path.name}.tmp-{os.getpid()}")
+            stale.write_text("stale", encoding="utf-8")
+            bridge.write_token_file(path, "new-secret")
+            self.assertEqual(path.read_text(encoding="utf-8").strip(), "new-secret")
+
+    def test_unbracketed_ipv6_loopback_host_is_allowed(self):
+        self.assertTrue(bridge.host_allowed("[::1]:17613"))
+        self.assertTrue(bridge.host_allowed("::1"))
+
+    def test_extension_origin_pattern_covers_all_browsers_and_needs_an_id(self):
+        pattern = bridge.EXTENSION_ORIGIN_PATTERN
+        for origin in (
+            "chrome-extension://abcdefghijklmnop",
+            "moz-extension://abcdefgh",
+            "safari-web-extension://abcdefgh",
+        ):
+            self.assertIsNotNone(pattern.match(origin), origin)
+        self.assertIsNone(pattern.match("chrome-extension://"))
+        # websockets matches allowed_origins with re.search, so the whole Origin
+        # must match or a hostile page can smuggle an extension Origin inside it.
+        self.assertIsNone(
+            pattern.search("https://evil.example/?x=chrome-extension://abcdefghijklmnop")
+        )
+
     def test_rotate_token_refuses_when_pinned_or_disabled(self):
         with patch.dict(os.environ, {bridge.TOKEN_ENV: "pinned", bridge.AUTH_DISABLE_ENV: ""}):
             result = bridge.Bridge("pinned").rotate_token("r1")
@@ -347,6 +415,22 @@ class BridgeAuthTests(unittest.IsolatedAsyncioTestCase):
             if os.name == "posix":
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertEqual([entry.name for entry in Path(temp_dir).iterdir()], ["bridge_token"])
+
+    @unittest.skipIf(bridge.websockets is None, "websockets package is not installed")
+    async def test_privileged_request_needs_token_despite_allowed_origin(self):
+        manager = bridge.Bridge("secret-token")
+        async with bridge.websockets.serve(manager.handle_client, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            base = f"ws://127.0.0.1:{port}"
+            async with bridge.websockets.connect(
+                base, additional_headers={"Origin": "chrome-extension://evil"}
+            ) as client:
+                self.assertEqual(json.loads(await client.recv())["type"], "connected")
+                await client.send(json.dumps({"type": "add_server", "id": 9,
+                                              "server_id": "x", "command": "echo"}))
+                reply = json.loads(await client.recv())
+                self.assertFalse(reply["ok"])
+                self.assertIn("token", reply["error"].lower())
 
     @unittest.skipIf(bridge.websockets is None, "websockets package is not installed")
     async def test_rotated_token_replaces_the_old_one_for_new_connections(self):
@@ -510,6 +594,34 @@ class FakeClient:
         self.sent.append(json.loads(payload))
 
 
+class FakeSessionSocket(FakeClient):
+    def __init__(self):
+        super().__init__()
+        self.request_headers = {
+            "Origin": "chrome-extension://test-ext",
+            "Host": "127.0.0.1:17613",
+        }
+        self._incoming = asyncio.Queue()
+
+    async def push(self, payload):
+        await self._incoming.put(json.dumps(payload))
+
+    async def disconnect(self):
+        await self._incoming.put(None)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        item = await self._incoming.get()
+        if item is None:
+            raise StopAsyncIteration
+        return item
+
+    async def close(self, code=1000, reason=""):
+        await self.disconnect()
+
+
 class PromptDelegationTests(unittest.IsolatedAsyncioTestCase):
     async def _await_send(self, client):
         for _ in range(200):
@@ -576,6 +688,34 @@ class PromptDelegationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(await asyncio.wait_for(task, 2), {"ok": True, "text": "world"})
 
+    async def test_fanout_pins_different_providers_in_parallel(self):
+        manager = bridge.Bridge()
+        client = FakeClient()
+        manager.clients.add(client)
+        first = asyncio.create_task(
+            manager.submit_prompt("research", 5, {"provider": "gemini"})
+        )
+        await self._await_send(client)
+        second = asyncio.create_task(
+            manager.submit_prompt("critic", 5, {"provider": "deepseek"})
+        )
+        # The second prompt must go out while the first is still unanswered.
+        for _ in range(200):
+            if len(client.sent) == 2:
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual(len(client.sent), 2)
+        self.assertEqual(client.sent[0]["metadata"]["provider"], "gemini")
+        self.assertEqual(client.sent[1]["metadata"]["provider"], "deepseek")
+        for sent, text in zip(client.sent, ("RESEARCH", "CRITIC")):
+            await manager._handle_request(
+                client,
+                {"id": 1, "type": "prompt_result", "prompt_id": sent["id"],
+                 "ok": True, "text": text},
+            )
+        self.assertEqual(await asyncio.wait_for(first, 2), {"ok": True, "text": "RESEARCH"})
+        self.assertEqual(await asyncio.wait_for(second, 2), {"ok": True, "text": "CRITIC"})
+
     async def test_context_only_flag_does_not_leak_after_a_sandbox_failure(self):
         # The flag tells the next tool call to be rejected while a context-only
         # prompt is in flight. A prompt that fails BEFORE it is sent must not
@@ -588,7 +728,7 @@ class PromptDelegationTests(unittest.IsolatedAsyncioTestCase):
                 "hello", 5, {"contextOnly": True, "contextFiles": ["definitely-missing.txt"]}
             )
         self.assertFalse(result["ok"])
-        self.assertFalse(manager._context_only)
+        self.assertFalse(manager._context_only_prompts)
         self.assertEqual(client.sent, [])
 
     async def test_submit_prompt_prepends_context_sandbox(self):
@@ -646,11 +786,24 @@ class PromptDelegationTests(unittest.IsolatedAsyncioTestCase):
                 "type": "call_tool",
                 "name": "read_file",
                 "arguments": {"path": "README.md"},
+                "promptId": sent["id"],
             },
         )
         rejection = [m for m in client.sent if m.get("type") == "tool_result"][-1]
         self.assertFalse(rejection["ok"])
         self.assertEqual(rejection["kind"], "context_only")
+        # A tool call from another prompt on the same socket is not gated.
+        await manager._handle_request(
+            client,
+            {
+                "id": 12,
+                "type": "call_tool",
+                "name": "read_file",
+                "arguments": {"path": "README.md"},
+            },
+        )
+        unrelated = [m for m in client.sent if m.get("type") == "tool_result"][-1]
+        self.assertNotEqual(unrelated.get("kind"), "context_only")
         await manager._handle_request(
             client,
             {
@@ -662,7 +815,42 @@ class PromptDelegationTests(unittest.IsolatedAsyncioTestCase):
             },
         )
         self.assertEqual(await asyncio.wait_for(task, 2), {"ok": True, "text": "ok"})
-        self.assertFalse(manager._context_only)
+        self.assertFalse(manager._context_only_prompts)
+
+    async def test_context_only_does_not_block_other_clients(self):
+        """A context-only task must not take tools away from unrelated tabs."""
+        manager = bridge.Bridge()
+        owner = FakeClient()
+        other = FakeClient()
+        manager.clients.update({owner, other})
+        manager._last_client = owner
+        task = asyncio.create_task(
+            manager.submit_prompt("summarize", 5, {"contextOnly": True})
+        )
+        await self._await_send(owner)
+        await manager._handle_request(
+            other,
+            {
+                "id": 12,
+                "type": "call_tool",
+                "name": "read_file",
+                "arguments": {"path": "README.md"},
+            },
+        )
+        replies = [m for m in other.sent if m.get("type") == "tool_result"]
+        self.assertEqual(len(replies), 1)
+        self.assertNotEqual(replies[0].get("kind"), "context_only")
+        await manager._handle_request(
+            owner,
+            {
+                "id": 13,
+                "type": "prompt_result",
+                "prompt_id": owner.sent[0]["id"],
+                "ok": True,
+                "text": "ok",
+            },
+        )
+        self.assertEqual(await asyncio.wait_for(task, 2), {"ok": True, "text": "ok"})
 
     async def test_submit_prompt_requires_extension(self):
         result = await bridge.Bridge().submit_prompt("hello", 1)
@@ -717,6 +905,312 @@ class PromptDelegationTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict("os.environ", {"ZS_A2A_TOKEN": "tok", "ZS_A2A_PORT": "0"}):
             server = bridge.build_a2a_server(bridge.Bridge(), asyncio.new_event_loop())
         self.assertEqual(server.token, "tok")
+
+    def test_build_a2a_server_configures_disconnect_grace_from_env(self):
+        loop = asyncio.new_event_loop()
+        try:
+            with patch.dict("os.environ", {"ZS_A2A_TOKEN": "tok", "ZS_A2A_PORT": "0"}, clear=False):
+                os.environ.pop("ZS_DISCONNECT_GRACE_SECONDS", None)
+                default_bridge = bridge.Bridge()
+                bridge.build_a2a_server(default_bridge, loop)
+                self.assertEqual(default_bridge._disconnect_grace, 15.0)
+
+            with patch.dict(
+                "os.environ",
+                {"ZS_A2A_TOKEN": "tok", "ZS_A2A_PORT": "0", "ZS_DISCONNECT_GRACE_SECONDS": "25"},
+            ):
+                custom_bridge = bridge.Bridge()
+                bridge.build_a2a_server(custom_bridge, loop)
+                self.assertEqual(custom_bridge._disconnect_grace, 25.0)
+
+            with patch.dict(
+                "os.environ",
+                {"ZS_A2A_TOKEN": "tok", "ZS_A2A_PORT": "0", "ZS_DISCONNECT_GRACE_SECONDS": "bad"},
+            ):
+                fallback_bridge = bridge.Bridge()
+                bridge.build_a2a_server(fallback_bridge, loop)
+                self.assertEqual(fallback_bridge._disconnect_grace, 15.0)
+        finally:
+            loop.close()
+
+    async def test_disconnect_grace_fails_after_window_expires(self):
+        manager = bridge.Bridge(disconnect_grace=0.08)
+        ws = FakeSessionSocket()
+        handler_task = asyncio.create_task(manager.handle_client(ws))
+        for _ in range(100):
+            if ws in manager.clients:
+                break
+            await asyncio.sleep(0.01)
+        prompt_task = asyncio.create_task(manager.submit_prompt("hello", 5))
+        for _ in range(100):
+            if any(m.get("type") == "submit_prompt" for m in ws.sent):
+                break
+            await asyncio.sleep(0.01)
+        await ws.disconnect()
+        await asyncio.wait_for(handler_task, 2)
+        # Immediately after disconnect, the prompt must still be held open.
+        await asyncio.sleep(0.02)
+        self.assertFalse(prompt_task.done())
+        result = await asyncio.wait_for(prompt_task, 2)
+        self.assertFalse(result["ok"])
+        self.assertIn("disconnected", result["error"])
+
+    async def test_reconnect_adopts_orphaned_prompt_and_resolves(self):
+        manager = bridge.Bridge(disconnect_grace=1.0)
+        ws1 = FakeSessionSocket()
+        h1 = asyncio.create_task(manager.handle_client(ws1))
+        for _ in range(100):
+            if ws1 in manager.clients:
+                break
+            await asyncio.sleep(0.01)
+        prompt_task = asyncio.create_task(manager.submit_prompt("keep going", 5))
+        for _ in range(100):
+            if any(m.get("type") == "submit_prompt" for m in ws1.sent):
+                break
+            await asyncio.sleep(0.01)
+        prompt_id = [m for m in ws1.sent if m.get("type") == "submit_prompt"][0]["id"]
+
+        await ws1.disconnect()
+        await asyncio.wait_for(h1, 2)
+        self.assertFalse(prompt_task.done())
+        self.assertIn(ws1, manager._disconnect_timers)
+
+        ws2 = FakeSessionSocket()
+        h2 = asyncio.create_task(manager.handle_client(ws2))
+        for _ in range(100):
+            if ws2 in manager.clients:
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual(manager._prompt_owners.get(prompt_id), ws2)
+        self.assertEqual(manager._disconnect_timers, {})
+
+        await ws2.push(
+            {
+                "id": 42,
+                "type": "prompt_result",
+                "prompt_id": prompt_id,
+                "ok": True,
+                "text": "recovered after sw restart",
+            }
+        )
+        result = await asyncio.wait_for(prompt_task, 2)
+        self.assertEqual(result, {"ok": True, "text": "recovered after sw restart"})
+        await ws2.disconnect()
+        await asyncio.wait_for(h2, 2)
+
+    async def test_prompt_chunk_forwards_to_a2a_server_emit_chunk(self):
+        manager = bridge.Bridge()
+        emitted = []
+        manager._a2a_server = SimpleNamespace(
+            emit_chunk=lambda tid, txt: emitted.append((tid, txt))
+        )
+        owner = FakeClient()
+        rogue = FakeClient()
+        manager.clients.update({owner, rogue})
+        manager._last_client = owner
+        task = asyncio.create_task(
+            manager.submit_prompt("stream me", 5, task_id="task-stream-1")
+        )
+        await self._await_send(owner)
+        prompt_id = owner.sent[0]["id"]
+        # Foreign socket chunks must be ignored.
+        await manager._handle_request(
+            rogue,
+            {"type": "prompt_chunk", "prompt_id": prompt_id, "text": "spoof"},
+        )
+        await manager._handle_request(
+            owner,
+            {"type": "prompt_chunk", "prompt_id": prompt_id, "text": "chunk-1"},
+        )
+        await manager._handle_request(
+            owner,
+            {"type": "prompt_chunk", "prompt_id": prompt_id, "text": "chunk-2"},
+        )
+        self.assertEqual(
+            emitted,
+            [("task-stream-1", "chunk-1"), ("task-stream-1", "chunk-2")],
+        )
+        await manager._handle_request(
+            owner,
+            {
+                "id": 99,
+                "type": "prompt_result",
+                "prompt_id": prompt_id,
+                "ok": True,
+                "text": "chunk-1chunk-2",
+            },
+        )
+        self.assertEqual(
+            await asyncio.wait_for(task, 2),
+            {"ok": True, "text": "chunk-1chunk-2"},
+        )
+
+    async def test_cancel_task_sends_cancel_prompt_frame_to_extension(self):
+        import urllib.request
+
+        loop = asyncio.get_running_loop()
+        manager = bridge.Bridge()
+        client = FakeClient()
+        manager.clients.add(client)
+        with patch.dict("os.environ", {"ZS_A2A_TOKEN": "tok", "ZS_A2A_PORT": "0"}):
+            server = bridge.build_a2a_server(manager, loop)
+        server.start()
+        try:
+            def _rpc(method, params):
+                body = json.dumps(
+                    {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+                ).encode("utf-8")
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{server.port}/",
+                    data=body,
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": "Bearer tok",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+
+            sent_meta = {"provider": "gemini"}
+            created = await asyncio.to_thread(
+                _rpc,
+                "SendMessage",
+                {
+                    "message": {
+                        "messageId": "m-cancel",
+                        "role": "ROLE_USER",
+                        "parts": [{"text": "long task"}],
+                    },
+                    "metadata": sent_meta,
+                    "configuration": {"returnImmediately": True},
+                },
+            )
+            task_id = created["result"]["id"]
+            await self._await_send(client)
+            prompt_frame = client.sent[0]
+            self.assertEqual(prompt_frame["type"], "submit_prompt")
+            self.assertEqual(prompt_frame["metadata"], {"provider": "gemini"})
+
+            canceled = await asyncio.to_thread(_rpc, "tasks/cancel", {"id": task_id})
+            self.assertEqual(canceled["result"]["status"]["state"], "TASK_STATE_CANCELED")
+            for _ in range(100):
+                if any(m.get("type") == "cancel_prompt" for m in client.sent):
+                    break
+                await asyncio.sleep(0.01)
+            cancel_frames = [m for m in client.sent if m.get("type") == "cancel_prompt"]
+            self.assertEqual(len(cancel_frames), 1)
+            self.assertEqual(cancel_frames[0]["id"], prompt_frame["id"])
+        finally:
+            server.stop()
+
+
+class AuditRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_oversized_response_fails_only_oldest_pending(self):
+        """An oversized frame must not fail unrelated concurrent requests."""
+        server = bridge.MCPServer("mock", {"command": "x", "args": [], "env": {}})
+        reads = 0
+
+        async def readline():
+            nonlocal reads
+            reads += 1
+            if reads == 1:
+                raise ValueError("Separator is not found, and chunk exceed the limit")
+            return b""
+
+        async def read(_size):
+            return b"tail\n"
+
+        server.process = SimpleNamespace(
+            stdout=SimpleNamespace(readline=readline, read=read), returncode=0
+        )
+        loop = asyncio.get_running_loop()
+        first, second = loop.create_future(), loop.create_future()
+        server._pending[1] = first
+        server._pending[2] = second
+        await server._read_stdout()
+        self.assertTrue(first.done())
+        self.assertIn("too large", str(first.exception()))
+        self.assertFalse(second.done())
+        self.assertNotIn(1, server._pending)
+        self.assertIn(2, server._pending)
+
+    async def test_stdout_reader_ignores_non_object_json(self):
+        """A JSON array/string line must not kill the stdout reader task."""
+        server = bridge.MCPServer("mock", {"command": "x", "args": [], "env": {}})
+        lines = [
+            b'"just a string"\n',
+            b'[1, 2, 3]\n',
+            b'{"jsonrpc":"2.0","id":1,"result":{"ok":true}}\n',
+            b'',
+        ]
+
+        async def readline():
+            return lines.pop(0)
+
+        server.process = SimpleNamespace(
+            stdout=SimpleNamespace(readline=readline), returncode=None
+        )
+        future = asyncio.get_running_loop().create_future()
+        server._pending[1] = future
+        await server._read_stdout()
+        self.assertTrue(future.done())
+        self.assertEqual(future.result()["result"], {"ok": True})
+
+    async def test_tool_result_tolerates_malformed_mcp_content(self):
+        """A malformed MCP result must still produce a tool_result frame."""
+        manager = bridge.Bridge()
+        client = FakeClient()
+        server = SimpleNamespace(
+            alive=True,
+            tools=[{"name": "echo"}],
+            call_tool=AsyncMock(return_value={"content": 123}),
+        )
+        manager.servers = {"mock": server}
+        await manager._call_tool(
+            client, {"id": 1, "type": "call_tool", "name": "echo", "arguments": {}}
+        )
+        replies = [m for m in client.sent if m.get("type") == "tool_result"]
+        self.assertEqual(len(replies), 1)
+
+    async def test_monitor_keeps_running_when_server_map_changes(self):
+        """Concurrent add/remove must not kill the recovery monitor."""
+        manager = bridge.Bridge()
+
+        class MutatingServer:
+            server_id = "mut"
+            alive = False
+            next_restart_at = 0.0
+            error = None
+            restart_attempts = 0
+
+            async def start(self):
+                manager.servers.clear()
+                return True
+
+            def record_restart_failure(self):
+                return 5.0
+
+        manager.servers = {"mut": MutatingServer()}
+        restarted = asyncio.Event()
+
+        async def broadcast(message):
+            restarted.set()
+
+        manager.broadcast = broadcast
+        manager._rebuild_catalog = lambda: None
+        manager._log_health = lambda: None
+        original_sleep = bridge.asyncio.sleep
+
+        async def instant_sleep(seconds):
+            await original_sleep(0)
+
+        with patch.object(bridge.asyncio, "sleep", new=instant_sleep):
+            task = asyncio.create_task(bridge._monitor_servers(manager))
+            await asyncio.wait_for(restarted.wait(), 2)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
 
 
 if __name__ == "__main__":

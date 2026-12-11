@@ -3,7 +3,7 @@ name: tests
 # Runs the repo's existing zero-dependency suites: Python unit tests plus
 # the Node stub-DOM smoke tests for the extension. Deliberately NOT
 # Playwright/Puppeteer: the extension tests stub the DOM in plain Node
-# (see snapgent-extension/test-chatgpt.js) and the repo ships no npm
+# (see snapgent-extension/tests/test-chatgpt.js) and the repo ships no npm
 # dependencies for the extension, so a browser download would be the
 # heaviest part of the suite for the least coverage gain.
 #
@@ -28,6 +28,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Check version sync
+        run: python3 scripts/version-sync.py --check
+
       # Explicit pip cache. This replaces setup-python's implicit `cache: pip`
       # so the key and restore behaviour are visible in the workflow: the key is
       # the pinned requirements hash, and restore-keys reuses the previous entry
@@ -44,9 +47,16 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test deps
-        run: python -m pip install pytest websockets pyflakes
+        run: python -m pip install -r requirements-dev.txt
+      # The sandbox tests fail closed when bwrap is absent, so the tests job
+      # needs the same real bubblewrap the e2e job installs.
+      - name: Install sandbox deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          bwrap --version
       - name: Python static check (unused imports/names)
-        run: python -m pyflakes workspace_mcp.py bridge.py bridge_auth.py setup-config.py tests/*.py e2e/*.py
+        run: python -m pyflakes *.py tests/*.py e2e/*.py scripts/*.py
       - name: Python tests
         run: python -m pytest -q
       - uses: actions/setup-node@v7
@@ -59,14 +69,19 @@ jobs:
                       snapgent-extension/core/*.js; do
             node --check "$file"
           done
-          node snapgent-extension/test-parser.js
-          node snapgent-extension/test-chatgpt.js
-          node snapgent-extension/test-meta.js
-          node snapgent-extension/test-popup-status.js
-          node snapgent-extension/test-pairing.js
-          node snapgent-extension/test-reconnect.js
-          node snapgent-extension/test-rudder.js
-          node snapgent-extension/test-a2a.js
+          node snapgent-extension/tests/test-parser.js
+          node snapgent-extension/tests/test-chatgpt.js
+          node snapgent-extension/tests/test-meta.js
+          node snapgent-extension/tests/test-popup-status.js
+          node snapgent-extension/tests/test-pairing.js
+          node snapgent-extension/tests/test-reconnect.js
+          node snapgent-extension/tests/test-rudder.js
+          node snapgent-extension/tests/test-grok-editor.js
+          node snapgent-extension/tests/test-a2a.js
+          node snapgent-extension/tests/test-background.js
+          node snapgent-extension/tests/test-core-modules.js
+          node snapgent-extension/tests/test-gemini.js
+          node snapgent-extension/tests/test-guard.js
 
   e2e:
     runs-on: ubuntu-latest
@@ -109,9 +124,4 @@ jobs:
           fi
           sudo apt-get install -y --reinstall --download-only bubblewrap || true
       - name: Live e2e (real bridge + subprocess, ephemeral port)
-        run: |
-          if [ -f e2e/e2e_live.py ]; then
-            python e2e/e2e_live.py
-          else
-            echo "e2e/e2e_live.py not present, skipping"
-          fi
+        run: python e2e/e2e_live.py

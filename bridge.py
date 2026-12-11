@@ -68,7 +68,10 @@ LOG_PATH = ROOT / "logs" / "bridge_debug.log"
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("ZS_BRIDGE_PORT", "17613"))
 MCP_PROTOCOL_VERSION = "2024-11-05"
-BRIDGE_VERSION = "3.9.4"
+# One pattern for the WebSocket handshake: all three browser extension schemes,
+# each with a non-empty extension id. Reused by run() and asserted by tests.
+EXTENSION_ORIGIN_PATTERN = re.compile(r"^(?:chrome|moz|safari-web)-extension://.+$")
+BRIDGE_VERSION = "3.10.0"
 MAX_LOG_CHARS = 1000
 # Auto-recovery backoff for dead MCP subprocesses: 5s, 10s, 20s, ... capped.
 RESTART_BASE_DELAY_SECONDS = 5.0
@@ -83,6 +86,18 @@ REJECT_LOG_INTERVAL = 60.0
 # not flash its pairing card for it.
 ROTATE_CLOSE_CODE = 1012
 ROTATE_CLOSE_REASON = "bridge token rotated; reconnect with the new token"
+
+# Large payloads serialize off the event loop so one slow frame cannot block pings.
+MAX_CONCURRENT_REQUESTS = 32
+# Requests that change bridge state must prove possession of the token even
+# when the sender spoofs an allowed chrome-extension:// Origin.
+PRIVILEGED_REQUESTS = frozenset({"add_server", "remove_server", "rotate_token", "restart_mcp"})
+MAX_PENDING_FRAMES = 128
+ALLOWED_PROVIDER_KEYS = frozenset({
+    "deepseek", "gemini", "chatgpt", "claude", "kimi", "glm", "qwen",
+    "arena", "meta", "grok", "mistral", "rudder", "ptero", "manus", "default",
+})
+BIG_PAYLOAD_THREAD_BYTES = 256 * 1024
 
 LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
 
@@ -200,7 +215,7 @@ class MCPServer:
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
-                    limit=64 * 1024 * 1024,
+                    limit=128 * 1024 * 1024,
                 )
             except (OSError, ValueError) as error:
                 self.error = str(error)
@@ -336,13 +351,43 @@ class MCPServer:
             return
         try:
             while True:
-                line = await process.stdout.readline()
+                try:
+                    line = await process.stdout.readline()
+                except ValueError:
+                    # Response line exceeded the stream limit. Discard the rest of it.
+                    # StreamReader drops the partial buffer when it raises, so the
+                    # request id cannot be recovered. MCP stdio answers requests in
+                    # order: the oldest pending call is the one being answered. Fail
+                    # only that call, and pop it now so its late response cannot be
+                    # mistaken for a live request. Unrelated calls keep waiting.
+                    log(f"[{self.server_id}] MCP response exceeded the buffer limit; discarding it.")
+                    while True:
+                        chunk = await process.stdout.read(1024 * 1024)
+                        if not chunk or b"\n" in chunk:
+                            break
+                    if self._pending:
+                        request_id = next(iter(self._pending))
+                        future = self._pending.pop(request_id)
+                        if not future.done():
+                            future.set_exception(
+                                RuntimeError(
+                                    f"{self.server_id} MCP response was too large (over 128 MB). "
+                                    "Request a smaller range or fewer items."
+                                )
+                            )
+                    continue
                 if not line:
                     break
                 try:
-                    message = json.loads(line.decode("utf-8"))
+                    if len(line) > BIG_PAYLOAD_THREAD_BYTES:
+                        message = await asyncio.to_thread(lambda raw=line: json.loads(raw.decode("utf-8")))
+                    else:
+                        message = json.loads(line.decode("utf-8"))
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     log(f"[{self.server_id}] ignored non-JSON MCP stdout.")
+                    continue
+                if not isinstance(message, dict):
+                    log(f"[{self.server_id}] ignored non-object MCP stdout.")
                     continue
                 request_id = message.get("id")
                 if isinstance(request_id, int):
@@ -376,8 +421,46 @@ class MCPServer:
             raise
 
 
+# Defence-in-depth for the "HARD STOP before web search" prompt rule in
+# snapgent-extension/core/config.js. The prompt is advisory (the model can miss
+# it); this is the enforced half. It fires only when a prompt actually intends
+# a web search, so ordinary project work that mentions an email in a file is
+# never blocked.
+_WEB_SEARCH_INTENT = re.compile(
+    r"\b(web\s*search|search\s+the\s+(web|internet)|google\s+(it|this|for)|"
+    r"look\s+it\s+up\s+online|search\s+online|browse\s+the\s+web|"
+    r"find\s+(?:the\s+)?(?:current|latest|recent)|look\s+up|research\s+online)\b",
+    re.IGNORECASE,
+)
+_PII_PATTERNS = {
+    "email address": re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b"),
+    "phone number": re.compile(r"(?<!\w)(?:\+\d[\d\s().-]{7,}\d)(?!\w)"),
+    "API token or key": re.compile(
+        r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|"
+        r"(?:api[_-]?key|token|secret)\s*[:=]\s*[\w-]{12,})\b",
+        re.IGNORECASE,
+    ),
+    "private file path": re.compile(r"(?:/home/|/Users/|[A-Za-z]:[\\/]Users[\\/])[^\s]+", re.IGNORECASE),
+}
+
+
+def web_search_pii_violations(prompt: str, metadata: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Return PII categories present when a prompt asks for a web search.
+
+    Empty list means the prompt is allowed. ``metadata.webSearch`` forces the
+    guard on for callers that already know a search is involved.
+    """
+    if not isinstance(prompt, str) or not prompt:
+        return []
+    meta = metadata or {}
+    forced = bool(meta.get("webSearch") or meta.get("needsWeb") or meta.get("needs_web"))
+    if not forced and not _WEB_SEARCH_INTENT.search(prompt):
+        return []
+    return [name for name, pattern in _PII_PATTERNS.items() if pattern.search(prompt)]
+
+
 class Bridge:
-    def __init__(self, token: Optional[str] = None) -> None:
+    def __init__(self, token: Optional[str] = None, disconnect_grace: float = 0.0) -> None:
         self.servers: Dict[str, MCPServer] = {}
         self.clients = set()
         self._client_lock = asyncio.Lock()
@@ -386,21 +469,28 @@ class Bridge:
         self.started_at = time.time()
         self.started_monotonic = time.monotonic()
         self.token = token
+        self._disconnect_grace: float = max(0.0, float(disconnect_grace))
         self._reject_log: Dict[str, Tuple[float, int]] = {}
         self._rotate_lock = asyncio.Lock()
-        # A2A delegation: one browser tab, one generation.
+        # A2A delegation. Fan-out: one lock PER PROVIDER, so tasks pinned to
+        # different chat tabs can run at the same time while two tasks for the
+        # same tab still queue (a tab has only one composer).
         self._pending_prompts: Dict[str, asyncio.Future] = {}
-        self._prompt_lock = asyncio.Lock()
-        # The socket a pending prompt belongs to. Only that socket may resolve it:
-        # a reply is trusted only from the socket the prompt was delivered to.
-        # `self.clients` membership requires the bridge token handshake (see
-        # handle_client), so prompt delivery is restricted to authenticated
-        # extension sockets.
-        self._prompt_owner: Any = None
+        self._prompt_locks: Dict[str, asyncio.Lock] = {}
+        # prompt_id -> authenticated socket it was delivered to. Only that socket
+        # may resolve the task. `self.clients` membership requires the bridge
+        # token handshake, so delivery is restricted to authenticated sockets.
+        self._prompt_owners: Dict[str, Any] = {}
+        self._task_to_prompt: Dict[str, str] = {}
+        self._prompt_to_task: Dict[str, str] = {}
+        self._disconnect_timers: Dict[Any, asyncio.TimerHandle] = {}
+        self._a2a_server: Any = None
+        # websocket -> presented a valid bridge token at handshake
+        self._client_token_auth: Dict[Any, bool] = {}
         self._last_client: Any = None
-        # While a context-only task runs, every tool call is rejected here so a
-        # model cannot reach files outside the context sandbox.
-        self._context_only = False
+        # prompt ids whose context is sandbox-only; tool calls from their owner
+        # socket are rejected while they run.
+        self._context_only_prompts: set = set()
 
     def load_config(self) -> Dict[str, Dict[str, Any]]:
         if not CONFIG_PATH.exists():
@@ -582,9 +672,18 @@ class Bridge:
         caller would wait out the whole timeout.
         """
         try:
-            await client.send(_json_line(message))
+            text = message.get("text") if isinstance(message, dict) else None
+            heavy = bool(
+                isinstance(message, dict)
+                and (
+                    (isinstance(text, str) and len(text) > BIG_PAYLOAD_THREAD_BYTES)
+                    or message.get("images")
+                )
+            )
+            payload = await asyncio.to_thread(_json_line, message) if heavy else _json_line(message)
+            await client.send(payload)
         except Exception as error:
-            log(f"bridge: failed to send to client: {error}")
+            log(f"send to client failed: {type(error).__name__}: {str(error)[:200]}")
             return False
         return True
 
@@ -664,29 +763,85 @@ class Bridge:
             return False
         return True
 
-    def _fail_pending_prompts(self, reason: str) -> None:
-        for future in list(self._pending_prompts.values()):
+    def _fail_pending_prompts(self, reason: str, owner: Any = None) -> None:
+        for prompt_id, future in list(self._pending_prompts.items()):
+            if owner is not None and self._prompt_owners.get(prompt_id) is not owner:
+                continue
             if not future.done():
                 future.set_result({"ok": False, "error": reason})
-        self._pending_prompts.clear()
-        self._prompt_owner = None
+            self._pending_prompts.pop(prompt_id, None)
+            self._prompt_owners.pop(prompt_id, None)
+            self._context_only_prompts.discard(prompt_id)
+            task_id = self._prompt_to_task.pop(prompt_id, None)
+            if task_id:
+                self._task_to_prompt.pop(task_id, None)
+        if owner is not None:
+            timer = self._disconnect_timers.pop(owner, None)
+            if timer is not None:
+                timer.cancel()
+
+    def _adopt_orphaned_prompts(self, websocket: Any) -> int:
+        adopted = 0
+        for old_owner, timer in list(self._disconnect_timers.items()):
+            timer.cancel()
+            self._disconnect_timers.pop(old_owner, None)
+            for prompt_id, current_owner in list(self._prompt_owners.items()):
+                if current_owner is old_owner:
+                    self._prompt_owners[prompt_id] = websocket
+                    adopted += 1
+        return adopted
+
+    async def cancel_task(self, task_id: str) -> bool:
+        prompt_id = self._task_to_prompt.get(task_id)
+        if not prompt_id:
+            return False
+        owner = self._prompt_owners.get(prompt_id)
+        if owner is not None:
+            try:
+                await self._send_client(owner, {"type": "cancel_prompt", "id": prompt_id})
+            except Exception:  # noqa: BLE001
+                pass
+        future = self._pending_prompts.get(prompt_id)
+        if future is not None and not future.done():
+            future.set_result({"ok": False, "error": "Task canceled by the caller."})
+        return True
 
     async def submit_prompt(
-        self, prompt: str, timeout: float, metadata: Optional[Dict[str, Any]] = None
+        self,
+        prompt: str,
+        timeout: float,
+        metadata: Optional[Dict[str, Any]] = None,
+        task_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Delegate one prompt to the browser extension. Single-flight.
+        """Delegate one prompt to the browser extension. Fan-out by provider.
 
-        The deadline covers the queue wait too: a second task that waits for the
-        lock must not start a generation the caller has already given up on.
-        ``metadata`` is forwarded unchanged so the extension can route the task
-        (for example, model tier by task category).
+        Tasks pinned to different providers use different locks and run in
+        parallel against their own chat tabs. Two tasks for the same provider
+        queue. The deadline covers the queue wait too: a task that waits too
+        long never starts a generation the caller has given up on.
+        ``metadata`` is forwarded unchanged so the extension can route the task.
         """
         if not isinstance(prompt, str) or not prompt.strip():
             return {"ok": False, "error": "Empty prompt."}
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         timed_out = {"ok": False, "error": f"The web AI did not answer within {int(timeout)}s."}
-        async with self._prompt_lock:
+        metadata = metadata if isinstance(metadata, dict) else {}
+        violations = web_search_pii_violations(prompt, metadata)
+        if violations:
+            return {
+                "ok": False,
+                "error": (
+                    "HARD STOP: web search blocked - the prompt contains "
+                    + ", ".join(violations)
+                    + ". Strip them or ask the user before searching."
+                ),
+            }
+        provider = str(metadata.get("provider") or "").strip().lower() or "default"
+        # Unknown provider strings must not grow the lock map without bound.
+        lock_key = provider if provider in ALLOWED_PROVIDER_KEYS else "default"
+        lock = self._prompt_locks.setdefault(lock_key, asyncio.Lock())
+        async with lock:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 return timed_out
@@ -698,7 +853,6 @@ class Bridge:
                 if client is None:
                     return {"ok": False, "error": "No Snapgent extension is connected."}
             prompt_id = f"p{uuid.uuid4().hex}"
-            metadata = metadata if isinstance(metadata, dict) else {}
             # Local until the prompt is actually sent: every early return below
             # (sandbox failure, unreadable files) leaves the bridge without a
             # pending prompt, so it must not leave the flag set for the NEXT
@@ -746,10 +900,18 @@ class Bridge:
                     "[TOOLS DISABLED] This task is context-only: every tool call is "
                     "rejected.\n\n"
                 ) + prompt
+            # Re-check the FINAL prompt: contextFiles content is appended above
+            # and must not smuggle PII into a web-search task.
+            if web_search_pii_violations(prompt, metadata):
+                return {"ok": False, "error": "HARD STOP: web search blocked - the rendered prompt contains personal data."}
             future: asyncio.Future = loop.create_future()
-            self._context_only = context_only
             self._pending_prompts[prompt_id] = future
-            self._prompt_owner = client
+            self._prompt_owners[prompt_id] = client
+            if isinstance(task_id, str) and task_id:
+                self._task_to_prompt[task_id] = prompt_id
+                self._prompt_to_task[prompt_id] = task_id
+            if context_only:
+                self._context_only_prompts.add(prompt_id)
             try:
                 sent = await self._send_client(
                     client,
@@ -768,21 +930,24 @@ class Bridge:
                 # streaming after the caller has given up, and the tab refuses
                 # every later prompt until someone reloads the page by hand.
                 try:
-                    await self._send_client(client, {"type": "cancel_prompt", "id": prompt_id})
+                    owner = self._prompt_owners.get(prompt_id) or client
+                    await self._send_client(owner, {"type": "cancel_prompt", "id": prompt_id})
                     log(f"prompt {prompt_id} timed out; asked the extension to stop")
                 except Exception:  # noqa: BLE001 - the deadline is what matters
                     pass
                 return timed_out
             finally:
                 self._pending_prompts.pop(prompt_id, None)
-                self._context_only = False
-                if self._prompt_owner is client:
-                    self._prompt_owner = None
+                self._prompt_owners.pop(prompt_id, None)
+                self._context_only_prompts.discard(prompt_id)
+                task_id = self._prompt_to_task.pop(prompt_id, None)
+                if task_id:
+                    self._task_to_prompt.pop(task_id, None)
 
     async def _resolve_prompt(self, websocket: Any, request: Dict[str, Any]) -> None:
         prompt_id = request.get("prompt_id")
         # Only the socket the prompt was sent to may resolve it.
-        if websocket is not self._prompt_owner:
+        if websocket is not self._prompt_owners.get(prompt_id):
             await self._send_client(websocket, {"type": "prompt_ack", "id": request.get("id")})
             return
         future = self._pending_prompts.pop(prompt_id, None) if isinstance(prompt_id, str) else None
@@ -808,46 +973,112 @@ class Bridge:
             )
             await self._reject_handshake(websocket, "origin not allowed")
             return
-        # Extensions are trusted on their Origin alone (see token_required_for);
-        # native clients still have to present the token.
-        if self.token and token_required_for(origin):
-            presented = presented_token(websocket)
-            if not presented or not token_matches(presented, self.token):
-                self._log_rejection(
-                    "token", "rejected client with a missing or invalid bridge token"
-                )
-                await self._reject_handshake(websocket, "bridge token required")
-                return
+        # Extensions are trusted on their Origin alone for ordinary prompts,
+        # but privileged state-changing requests still require the token.
+        presented = presented_token(websocket) if self.token else ""
+        has_token = bool(presented and token_matches(presented, self.token))
+        if self.token and token_required_for(origin) and not has_token:
+            self._log_rejection(
+                "token", "rejected client with a missing or invalid bridge token"
+            )
+            await self._reject_handshake(websocket, "bridge token required")
+            return
+        self._client_token_auth[websocket] = has_token
         async with self._client_lock:
             self.clients.add(websocket)
             self._last_client = websocket
-        log("extension connected")
+        adopted = self._adopt_orphaned_prompts(websocket)
+        if adopted:
+            log(f"extension reconnected; resumed {adopted} in-flight prompt(s)")
+        else:
+            log("extension connected")
         await self._send_client(websocket, self._connected_message())
+        pending: set = set()
+        limiter = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
+
+        async def _run(request: Dict[str, Any]) -> None:
+            async with limiter:
+                try:
+                    await self._handle_request(websocket, request)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    log(f"request handler error: {error}")
+                    await self._send_client(
+                        websocket,
+                        {
+                            "type": "tool_result",
+                            "id": request.get("id"),
+                            "ok": False,
+                            "kind": "tool_error",
+                            "error": f"Bridge error: {error}",
+                        },
+                    )
+
         try:
             async for raw in websocket:
                 try:
-                    request = json.loads(raw)
+                    if len(raw) > BIG_PAYLOAD_THREAD_BYTES:
+                        request = await asyncio.to_thread(json.loads, raw)
+                    else:
+                        request = json.loads(raw)
                 except (TypeError, json.JSONDecodeError):
                     await self._send_client(websocket, {"type": "error", "error": "Invalid JSON request."})
                     continue
                 if not isinstance(request, dict):
                     await self._send_client(websocket, {"type": "error", "error": "Request must be a JSON object."})
                     continue
-                await self._handle_request(websocket, request)
+                if len(pending) >= MAX_PENDING_FRAMES:
+                    await self._send_client(
+                        websocket,
+                        {"type": "error", "error": "Too many in-flight requests."},
+                    )
+                    continue
+                task = asyncio.create_task(_run(request))
+                pending.add(task)
+                task.add_done_callback(pending.discard)
         finally:
+            for task in list(pending):
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            self._client_token_auth.pop(websocket, None)
             async with self._client_lock:
                 self.clients.discard(websocket)
                 remaining = bool(self.clients)
-            # Fail prompts owned by the departing socket even when other
-            # clients remain: otherwise the caller waits the full timeout on
-            # an owner that will never answer.
-            if not remaining or self._prompt_owner is websocket:
+            # Fail prompts owned by the departing socket, optionally waiting
+            # through a short reconnect grace window so MV3 worker restarts in
+            # long sessions do not abort live browser generations.
+            owns_prompts = any(owner is websocket for owner in self._prompt_owners.values())
+            if owns_prompts:
+                if self._disconnect_grace > 0:
+                    loop = asyncio.get_running_loop()
+                    self._disconnect_timers[websocket] = loop.call_later(
+                        self._disconnect_grace,
+                        self._fail_pending_prompts,
+                        "The extension disconnected.",
+                        websocket,
+                    )
+                    log(f"extension disconnected; holding prompt(s) for {self._disconnect_grace:.0f}s reconnect grace")
+                else:
+                    self._fail_pending_prompts("The extension disconnected.", owner=websocket)
+                    log("extension disconnected")
+            elif not remaining and not self._disconnect_timers:
                 self._fail_pending_prompts("The extension disconnected.")
-            log("extension disconnected")
+                log("extension disconnected")
+            else:
+                log("extension disconnected")
 
     async def _handle_request(self, websocket: Any, request: Dict[str, Any]) -> None:
         request_id = request.get("id")
         kind = request.get("type")
+        if kind in PRIVILEGED_REQUESTS and self.token and not self._client_token_auth.get(websocket):
+            await self._send_client(
+                websocket,
+                {"id": request_id, "ok": False,
+                 "error": "Bridge token required for this operation."},
+            )
+            return
         if kind == "ping":
             await self._send_client(websocket, {"type": "pong", "id": request_id})
         elif kind == "list_tools":
@@ -907,6 +1138,13 @@ class Bridge:
             await self._change_server(websocket, request, remove=True)
         elif kind == "prompt_result":
             await self._resolve_prompt(websocket, request)
+        elif kind == "prompt_chunk":
+            prompt_id = request.get("prompt_id")
+            if isinstance(prompt_id, str) and websocket is self._prompt_owners.get(prompt_id):
+                task_id = self._prompt_to_task.get(prompt_id)
+                chunk_text = str(request.get("text") or "")
+                if task_id and chunk_text and self._a2a_server is not None:
+                    self._a2a_server.emit_chunk(task_id, chunk_text)
         else:
             await self._send_client(
                 websocket,
@@ -924,7 +1162,9 @@ class Bridge:
                 {"type": "tool_result", "id": request_id, "ok": False, "error": "Invalid tool call."},
             )
             return
-        if self._context_only:
+        prompt_id = request.get("promptId")
+        if (isinstance(prompt_id, str) and prompt_id in self._context_only_prompts
+                and self._prompt_owners.get(prompt_id) is websocket):
             await self._send_client(
                 websocket,
                 {
@@ -1029,7 +1269,8 @@ class Bridge:
             result = await server.call_tool(tool_name, arguments, timeout_seconds)
             text_parts = []
             images = []
-            for item in result.get("content", []):
+            content = result.get("content", [])
+            for item in content if isinstance(content, list) else []:
                 if not isinstance(item, dict):
                     continue
                 if item.get("type") == "text" and isinstance(item.get("text"), str):
@@ -1043,7 +1284,10 @@ class Bridge:
                     )
             structured = result.get("structuredContent")
             if not text_parts and structured is not None:
-                text_parts.append(json.dumps(structured, ensure_ascii=False))
+                try:
+                    text_parts.append(json.dumps(structured, ensure_ascii=False))
+                except (TypeError, ValueError):
+                    text_parts.append(str(structured))
             text = "\n".join(text_parts)
             if result.get("isError"):
                 await self._send_client(
@@ -1165,19 +1409,26 @@ def build_a2a_server(bridge: "Bridge", loop: asyncio.AbstractEventLoop) -> Any:
             # Path only, never the value: bridge_debug.log is world-readable.
             log(f"A2A token created at {a2a_token_path()}")
 
+    server_ref: List[Any] = [None]
+
     def submit(
         prompt: str,
         task_timeout: float,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
+        srv = server_ref[0]
+        tid = srv.current_task_id() if srv is not None else None
         future = asyncio.run_coroutine_threadsafe(
-            bridge.submit_prompt(prompt, task_timeout, metadata), loop
+            bridge.submit_prompt(prompt, task_timeout, metadata, task_id=tid), loop
         )
         try:
             return future.result(task_timeout + 60)
         except concurrent.futures.TimeoutError:
             future.cancel()
             return {"ok": False, "error": "Timed out waiting for the browser bridge."}
+
+    def on_cancel(task_id: str) -> None:
+        asyncio.run_coroutine_threadsafe(bridge.cancel_task(task_id), loop)
 
     server = a2a_server.A2AServer(
         submit,
@@ -1186,7 +1437,16 @@ def build_a2a_server(bridge: "Bridge", loop: asyncio.AbstractEventLoop) -> Any:
         token=token,
         base_url=f"http://{HOST}:{port}",
         timeout_ms=timeout_ms,
+        on_cancel=on_cancel,
     )
+    server_ref[0] = server
+    bridge._a2a_server = server
+    if bridge._disconnect_grace <= 0.0:
+        raw_grace = (os.environ.get("ZS_DISCONNECT_GRACE_SECONDS") or "15").strip()
+        try:
+            bridge._disconnect_grace = max(0.0, float(raw_grace))
+        except ValueError:
+            bridge._disconnect_grace = 15.0
     return server
 
 
@@ -1202,15 +1462,16 @@ async def run() -> None:
     # origins at the WebSocket handshake itself. Any extension ID is accepted
     # (unpacked installs derive a different ID per machine); a hostile
     # extension is gated by the bridge token, not by this list.
-    allowed_origins = [None, re.compile(r"chrome-extension://.*"), re.compile(r"moz-extension://.*")]
+    allowed_origins = [None, EXTENSION_ORIGIN_PATTERN]
     server = await websockets.serve(
         bridge.handle_client,
         HOST,
         PORT,
         origins=allowed_origins,
-        max_size=50 * 1024 * 1024,
+        max_size=128 * 1024 * 1024,
+        max_queue=256,
         ping_interval=20,
-        ping_timeout=20,
+        ping_timeout=90,
     )
     log(f"snapgent bridge v{BRIDGE_VERSION}")
     log(f"listening on ws://{HOST}:{PORT} - load the extension and open a supported AI chat")
@@ -1286,7 +1547,7 @@ async def _monitor_servers(bridge: Bridge) -> None:
     while True:
         await asyncio.sleep(5)
         changed = False
-        for server in bridge.servers.values():
+        for server in list(bridge.servers.values()):
             if server.alive:
                 continue
             if server.next_restart_at > time.monotonic():

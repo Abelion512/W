@@ -88,6 +88,48 @@ the job, while complexity only says how hard the job is. `realtime` + `high`
 still has to land on Grok - a generic `deep` tier would send it to Claude, which
 cannot see the live page.
 
+### Capability filters
+
+A caller may declare what a task needs. The four flags are optional and are
+applied **after** the precedence above, to the provider chain that precedence
+already chose:
+
+```json
+{
+  "method": "SendMessage",
+  "params": {
+    "metadata": {
+      "taskCategory": "review",
+      "needsVision": true,
+      "needsWeb": true,
+      "largeInput": true,
+      "avoidProviders": ["claude"]
+    },
+    "message": { "parts": [{ "text": "..." }] }
+  }
+}
+```
+
+`PROVIDER_CAPABILITIES` in `background.js` holds the static booleans used by the
+filters:
+
+- `vision`: `gemini`, `glm`, `kimi`, `meta`, `arena`.
+- `webSearch`: `chatgpt`, `deepseek`, `grok`, `mistral` (composer Search toggle).
+- `largeInput`: `arena` (120k), `deepseek` (163,840), `qwen` (131,072).
+
+All three filters run in that order — `needsVision`, then `needsWeb`, then
+`largeInput` — then `avoidProviders` drops the named ids. Each filter removes
+providers that lack the flag, keeping the remaining order. `tabForRoute` is
+unchanged: it picks the first open tab in the filtered chain. If the filters
+remove every provider, the route keeps the original chain and sets
+`capabilityFallback: true`, so the existing fallbacks below still apply. With no
+flags there is no filtering and routing is exactly the old behaviour.
+
+Caveat: capability flags are static. DeepSeek and Qwen decide vision per model
+through a getter in the content script, so `background.js` treats both as
+`vision: false`. A `needsVision` flag therefore excludes them even when the
+model selected in that tab can see images.
+
 ## Where the decision is made
 
 The harness (Hermes, Claude Code, or another A2A client) knows the task category.
@@ -183,7 +225,7 @@ the safety net for the case where even the cancel message cannot arrive
 - `tests/test_a2a_server.py`: metadata is accepted, unknown category is defaulted,
   and the task echoes the resolved tier.
 - `tests/test_bridge.py`: `submit_prompt` carries metadata through unchanged.
-- `snapgent-extension/test-a2a.js`: category, tier, complexity downgrade, the
+- `snapgent-extension/tests/test-a2a.js`: category, tier, complexity downgrade, the
   `realtime` category override and an explicit provider pin each pick the
   expected tab, and a missing preferred tab falls back cleanly.
 - `tests/test_bridge.py`: a prompt that times out sends exactly one
@@ -323,6 +365,76 @@ What this round fixed and where it is visible in the diagnostics (`#zs-diag-log`
 
 The quota blocks are the provider refusing the account, not the harness: the
 same tabs answer again once the limit resets.
+
+## Live verification (2026-11-15, second run)
+
+Same script, `--rounds 1` (one COLD + one WARM pass per provider) after the
+bar-seating fix and the token refactor landed. Providers were run in batches of
+four and their tabs closed between batches, to keep a 7.6 GB machine from
+swapping; the numbers are still one pinned prompt per provider through the real
+A2A facade.
+
+| Provider | Cold | Warm | Result |
+| --- | --- | --- | --- |
+| claude | 73.9s | 7.2s | `PONG` |
+| gemini | 19.2s | 14.4s | `PONG` |
+| deepseek | 20.8s | 6.4s | `PONG` |
+| chatgpt | 46.8s | 12.8s | `PONG` (first attempt refused: the tab was an old conversation; closed it, then pass) |
+| glm | 33.1s | 9.7s | `PONG` |
+| kimi | 31.2s | 11.9s | `PONG` |
+| mistral | 103.4s | 35.2s | `PONG` |
+| meta | 31.1s | 4.8s | `PONG` |
+| qwen | 41.4s | 6.8s | `PONG` — the earlier daily-limit block has reset |
+| arena | 30.0s | 7.4s | `PONG` (Battle-mode restore fix holds) |
+| rudder | 27.3s | 9.2s | `PONG` |
+| grok | 10.5s | - | **BLOCKED**: "Free tier limit reached" (was a real FAIL earlier in the day, see below) — re-run once the limit reset, see below |
+
+Grok, in detail. Three separate problems, all found on the live site and all
+fixed; the account's own limit is what stops a PASS right now.
+
+1. **Prompt never reached the editor** (the real regression).
+
+   `Grok send button did not become available` on the first pair of rounds, then
+   `Could not start a Snapgent session in this chat` on the retry.
+   Diagnostics ended at `start.noToolCall {"kind":"empty","textLen":0}`. The
+   composer is a `div.tiptap.ProseMirror` **plus** a hidden 0px mirror
+   `textarea`, and `querySelectorAll` returns document order (not selector
+   order), so the provider picked the mirror and typed the prompt into a ghost.
+   `getEditor()` now requires a real box. Writing to the tiptap div verifies
+   directly (`execCommand=true`, `<p>PONG</p>`, Send enables).
+2. **Cold start sent into a restoring thread.** A cold tab lands on `/c/<id>`
+   while the restored turns mount a beat later, so `chatIsEmpty()` was true and
+   the opening prompt went into that thread as it re-rendered (`base: 0`, then 4
+   restored user turns appeared). `chatIsEmpty()` now treats `/c/<id>` as a chat
+   with messages, and the warmup window is 150s (a cold reply measured ~100-120s,
+   the old 60s declared it empty ~20s before the text existed).
+3. **Its quota banner was invisible to the harness**, which waited out the whole
+   window instead of reporting the block. The site's
+   `[data-testid="usage-limit-notice"]` is now part of the error scan, and
+   startSession's reason is carried into the A2A error, so the matrix reports
+   BLOCKED in ~10s with the site's own words.
+
+The write fix was proven by the warm round that ran before the limit hit
+(`PASS grok 33.2s`).
+
+Re-run on 2026-11-16, after the account's limit had reset, on a fresh tab
+(`--only grok --rounds 1`):
+
+| Provider | Cold | Warm | Result |
+| --- | --- | --- | --- |
+| grok | 93.4s | 4.4s | `PONG` — first cold PASS; `STABLE` |
+
+Grok's cold row is green. The first attempt that day did not fail on the site:
+the tab was still holding a **parked A2A session from an earlier live run**, and
+its `#zs-diag-log` showed `park.resumed {"parkedMs":294493}` followed by the old
+loop sending its `list_commands` output as the next turn, so the probe was never
+sent and the request timed out at the bridge. Closing that tab and opening a
+fresh `https://grok.com/` (composer `div.tiptap`, hidden 0px mirror ignored) was
+all the cold PASS needed.
+
+Every other provider passes cold and warm, including the two that were blocked
+earlier today (qwen, and grok's own quota message). The quota-aware skip did not
+fire this time because no site answered with a limit message.
 
 ## In-page bar placement (2026-11-15)
 

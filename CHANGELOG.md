@@ -2,9 +2,24 @@
 
 All notable changes to snapgentV3 Free are documented here.
 
-## [Unreleased]
+## [V3.10.0] - 2026-11-16
 
 ### Fixed
+- **Grok's prompt reaches the composer again.** grok.com keeps a hidden mirror
+  `<textarea>` (0px tall) beside the real tiptap editor, and `querySelectorAll`
+  returns *document* order, so selector order never helped: the prompt was typed
+  into the mirror, the editor stayed empty and every start died with "Grok send
+  button did not become available" (`start.noToolCall {textLen:0}`). The editor is
+  now chosen by box size, and the cold-start restore is handled too - a tab on
+  `/c/<id>` counts as "has messages" even before its turns mount, so the opening
+  prompt no longer lands in a thread that re-renders under it. A cold reply got a
+  150s warmup window (measured ~100-120s) instead of 60s. Added
+  `snapgent-extension/tests/test-grok-editor.js` to CI.
+- **A refused session now reports the site's own reason.** startSession's failure
+  text (e.g. Grok's "Free tier limit reached", read from its
+  `usage-limit-notice`) is carried into the A2A error, so a quota block is
+  reported as a block instead of 90s of waiting and a bare "could not start a
+  session".
 - **The in-page bar reads as part of the composer.** On Claude and Gemini it was
   a translucent card with its own radius and an 8px gap above the input, i.e. a
   second widget stacked on the composer; it is now a flat, flush row. On Grok,
@@ -91,6 +106,11 @@ All notable changes to snapgentV3 Free are documented here.
   and `test-popup-status.js`. One pre-existing unused import removed.
 
 ### Changed
+- **Dependencies tracked and bumped.** Dependabot now watches pip, npm and GitHub
+  Actions (`.github/dependabot.yml`), and the bumps it opened were merged:
+  `websockets` 16 → 17.4 (17.4 on Python ≥3.10, 15.0.1 below), `pytest` ≥9.2,
+  `pyflakes` ≥4.1, `electron` 33 → 45 in `snapgent-app`, the `actions` group in
+  `tests.yml`, and the npm-and-yarn group (Electron-Builder and its tree).
 - **Pairing needs no copy-paste.** The bridge now accepts a browser extension on the
   Origin allowlist alone, so the popup connects on its own instead of asking for the
   per-install token. A web page still cannot reach the bridge (it cannot forge a
@@ -99,6 +119,21 @@ All notable changes to snapgentV3 Free are documented here.
   because the bridge cannot tell one local process from another. The old rule is
   still available as `ZS_BRIDGE_AUTH=strict`. Pairing instructions in `README.md`,
   `docs/linux-stability.md` and `docs/security-and-ops.md` were rewritten to match.
+- **The in-page bar draws from one design scale.** Radius, spacing, type and the
+  32px control height are now steps of a single token set (`--zs-sp-*`,
+  `--zs-r-*`, `--zs-text-*`) declared once instead of ~90 literal values spread
+  across the bar, its menus and its controls. A provider that needs a wider inset
+  or a lighter weight re-points a token (`--zs-bar-inset`, `--zs-weight-strong`)
+  rather than adding its own pixels, so seating a new site cannot drift into 7px
+  here and 9px there. The scale is declared on `:root` because inline mode moves
+  the bar into the host's composer, outside `#zs-root`. Off-grid legacy values
+  moved to the nearest step, so nothing on the bar shifted by more than 1px, and
+  every control on the bar is now capped to one control height.
+- **Extension and bridge versions are now 3.10.0** (the Snapgent App stays
+  0.1.1). The bridge version moves with it because its code changed (A2A facade,
+  handshake auth, hardened tools) and because the popup labels a running bridge
+  whose version differs from the extension's. Reload the unpacked extension so
+  the popup shows `ext v3.10.0`.
 - **The A2A bearer token is kept in a file** (`~/.snapgent/a2a_token`, mode `600`,
   reused across restarts) instead of only being printed, so a local agent reads it
   rather than copying the value out of the bridge window. `ZS_A2A_TOKEN` still pins
@@ -130,7 +165,7 @@ All notable changes to snapgentV3 Free are documented here.
   that state in `chrome.storage.local` so the popup keeps showing the pairing
   card across a service-worker eviction, and dials again only when the popup
   saves a token. Measured live: 0 connections/min, down from 40-71. Covered by
-  `snapgent-extension/test-reconnect.js`.
+  `snapgent-extension/tests/test-reconnect.js`.
 - **ChatGPT: the snapgentV3 bar no longer covers the page's "Scroll to bottom"
   button.** ChatGPT replaced the composer-surface grid with a flex-column
   `ComposerLayoutRoot`, so `barMount()` found no container and the bar fell back
