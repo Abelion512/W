@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Audit 2026-11-29 · webmcp · visual report</title>
+<style>
+:root{--bg:#0a0e16;--panel:#121826;--panel2:#182031;--ink:#e8eef8;--mut:#93a5bd;--line:#26314a;
+--p1:#f87171;--p2:#fbbf24;--p3:#60a5fa;--ok:#34d399;--dim:#64748b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:1180px;margin:0 auto;padding:32px 22px 64px}
+h1,h2,h3{margin:0;line-height:1.25}
+h1{font-size:30px;letter-spacing:-.02em}
+h2{font-size:18px;margin:34px 0 14px}
+h3{font-size:14px}
+a{color:#93c5fd;text-decoration:none}
+.sub{color:var(--mut);font-size:13px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.hero{display:flex;flex-wrap:wrap;gap:18px;align-items:flex-end;justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:20px}
+.badge{display:inline-block;padding:5px 12px;border-radius:999px;font-size:12px;font-weight:700}
+.b-warn{background:rgba(251,191,36,.12);color:var(--p2);border:1px solid rgba(251,191,36,.35)}
+.b-ok{background:rgba(52,211,153,.12);color:var(--ok);border:1px solid rgba(52,211,153,.35)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:22px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+.kpi b{display:block;font-size:26px;letter-spacing:-.03em}
+.kpi span{color:var(--mut);font-size:12px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px}
+.donut{width:150px;height:150px;border-radius:50%;margin:6px auto 14px;
+background:conic-gradient(var(--p1) 0 42deg,var(--p2) 42deg 205deg,var(--p3) 205deg 360deg);
+position:relative}
+.donut:after{content:"26";position:absolute;inset:26px;border-radius:50%;background:var(--panel);display:grid;place-items:center;font-size:30px;font-weight:800}
+.legend{display:flex;flex-direction:column;gap:8px;font-size:13px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:8px}
+.bar{height:9px;border-radius:6px;background:var(--panel2);overflow:hidden;margin-top:7px}
+.bar>i{display:block;height:100%;border-radius:6px}
+.pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700}
+.p1{background:rgba(248,113,113,.14);color:var(--p1)}
+.p2{background:rgba(251,191,36,.14);color:var(--p2)}
+.p3{background:rgba(96,165,250,.14);color:var(--p3)}
+.ok{background:rgba(52,211,153,.14);color:var(--ok)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mut);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.06em}
+tr:last-child td{border-bottom:0}
+.timeline{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.step{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:9px 12px;font-size:12px;min-width:96px;text-align:center}
+.step b{display:block;font-size:15px}
+.step.good{border-color:rgba(52,211,153,.4)}
+.step.warn{border-color:rgba(251,191,36,.4)}
+.arrow{color:var(--dim)}
+.note{background:var(--panel2);border-left:3px solid var(--p3);border-radius:8px;padding:12px 14px;color:var(--mut);font-size:13px}
+code{background:var(--panel2);padding:1px 5px;border-radius:4px;color:#cbd5e1}
+footer{margin-top:40px;border-top:1px solid var(--line);padding-top:18px;color:var(--mut);font-size:12px}
+@media(max-width:760px){.grid2{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<div class="hero">
+  <div>
+    <h1>Audit webmcp · 29 Nov 2026</h1>
+    <div class="sub">Lanjutan swarm Antigravity <span class="mono">ef583a40-dbf2-4fe9-8cff-5295409f40a6</span><br>
+    Eksekusi: OpenCode (lead + 4 worker) · Hermes classification lane · Brave CDP</div>
+  </div>
+  <div style="text-align:right">
+    <span class="badge b-ok">GREEN · 12 hard checks fixed</span>
+    <div class="sub" style="margin-top:8px">P1 + hard-check P2 fixed. Bug live yang lolos dari stub-DOM juga fixed: Start mewarisi <code>pointer-events:none</code> dari composer Gemini. Klik mouse sungguhan via CDP: 5/5 PASS.</div>
+  </div>
+</div>
+
+<div class="kpis">
+  <div class="kpi"><b>219</b><span>pytest baseline · lolos</span></div>
+  <div class="kpi"><b>26/26</b><span>live e2e bridge+MCP</span></div>
+  <div class="kpi"><b>7/7</b><span>security regression e2e</span></div>
+  <div class="kpi"><b>87/87</b><span>hard audit checks · lolos</span></div>
+  <div class="kpi"><b>5/5</b><span>live Brave Start-click QA</span></div>
+</div>
+
+<h2>Cakupan &amp; kesehatan 5 pilar</h2>
+<div class="grid2">
+  <div class="card">
+    <h3>Temuan menurut prioritas</h3>
+    <div class="donut"></div>
+    <div class="legend">
+      <div><i class="dot" style="background:var(--p1)"></i>P1 · kritis/tinggi <b>4</b></div>
+      <div><i class="dot" style="background:var(--p2)"></i>P2 · menengah <b>17</b></div>
+      <div><i class="dot" style="background:var(--p3)"></i>P3 · rendah <b>5</b></div>
+    </div>
+  </div>
+  <div class="card">
+    <h3>Hasil per pilar (checks lolos / total)</h3>
+    <div style="margin-top:14px">
+      <div>UI/UX <span class="sub">122 / 150</span><div class="bar"><i style="width:81%;background:var(--p2)"></i></div></div>
+      <div style="margin-top:12px">Stabilitas &amp; performa <span class="sub">27 / 29 hard + runtime PASS</span><div class="bar"><i style="width:93%;background:var(--ok)"></i></div></div>
+      <div style="margin-top:12px">Security <span class="sub">37 / 53</span><div class="bar"><i style="width:70%;background:var(--p2)"></i></div></div>
+      <div style="margin-top:12px">Sandbox <span class="sub">25 / 32</span><div class="bar"><i style="width:78%;background:var(--p2)"></i></div></div>
+      <div style="margin-top:12px">Workflow end-to-end <span class="sub">22 runtime PASS · 4 static RED</span><div class="bar"><i style="width:85%;background:var(--ok)"></i></div></div>
+    </div>
+  </div>
+</div>
+
+<h2>Workflow: start → finish</h2>
+<div class="card">
+  <div class="timeline">
+    <div class="step good">Bridge boot<b>2.50 s</b></div><span class="arrow">→</span>
+    <div class="step good">Handshake token<b>1008 aman</b></div><span class="arrow">→</span>
+    <div class="step good">30 MCP tools<b>TERVERIFIKASI</b></div><span class="arrow">→</span>
+    <div class="step good">30 sequential call<b>p95 470 ms</b></div><span class="arrow">→</span>
+    <div class="step good">10 concurrent call<b>p95 866 ms</b></div><span class="arrow">→</span>
+    <div class="step good">SIGKILL + monitor<b>63 ms / 517 ms</b></div><span class="arrow">→</span>
+    <div class="step good">9th submit reject<b>30.3 s · P2</b></div><span class="arrow">→</span>
+    <div class="step warn">Live A2A hard task<b>80.4 s · COMPLETED</b></div>
+  </div>
+  <div class="note" style="margin-top:16px">Hard task live: model membaca <code>bridge.py</code> + <code>a2a_server.py</code> via MCP, melaporkan port 17614, timeout 1.800.000 ms, MAX_CONCURRENT_SUBMITS=8 beserta <code>file:line</code>. Tidak ada prompt ping-pong.</div>
+</div>
+
+<h2>Temuan prioritas P1 — sudah diperbaiki</h2>
+<div class="card">
+<table>
+<tr><th>ID</th><th>Temuan</th><th>Lokasi</th><th>Dampak</th></tr>
+<tr><td><span class="pill p1">W-01</span></td><td>Watchdog tool-retry di-clear sebelum retry; promise tidak pernah settle</td><td class="mono">core/main.js:682-697, 787-790</td><td>Agent loop bisa hang tanpa timeout &amp; tanpa Stop</td></tr>
+<tr><td><span class="pill p1">SEC-01</span></td><td>PII guard lolos via homoglyph <code>＠</code></td><td class="mono">bridge.py:468, 505</td><td>Prompt PII + web search tidak terblokir</td></tr>
+<tr><td><span class="pill p1">SEC-02</span></td><td>PII guard lolos via zero-width di "web␣search"</td><td class="mono">bridge.py:463, 505</td><td>Intent web search tidak terdeteksi</td></tr>
+<tr><td><span class="pill p1">SB-01</span></td><td>TOCTOU: symlink ditukar setelah validasi, <code>read_file</code> membaca rahasia</td><td class="mono">workspace_mcp.py:654, 657</td><td>Kebocoran file host di dalam workspace</td></tr>
+</table>
+</div>
+
+<h2>Temuan P2 / P3 (ringkas)</h2>
+<div class="grid2">
+<div class="card">
+<table>
+<tr><th>ID</th><th>Temuan</th><th>P</th></tr>
+<tr><td>SEC-03</td><td>metadata bertipe list → <code>AttributeError</code></td><td><span class="pill p2">P2</span></td></tr>
+<tr><td>SEC-04</td><td>Tidak ada rate-limit pairing; 40 token invalid / 0,12 s</td><td><span class="pill p2">P2</span></td></tr>
+<tr><td>SEC-05</td><td>Frame 5 MB diterima sebelum parse (cap 16 MB)</td><td><span class="pill p2">P2</span></td></tr>
+<tr><td>SEC-06</td><td>Output tool 4,8 MB tidak dipotong</td><td><span class="pill p2">P2</span></td></tr>
+<tr><td>SB-02</td><td>Argumen absolut di luar root (<code>cat /etc/passwd</code>) lolos</td><td><span class="pill p2">P2</span></td></tr>
+<tr><td>SB-03</td><td>Symlink loop di context → <code>RuntimeError</code>, bukan skip</td><td><span class="pill p2">P2</span></td></tr>
+<tr><td>S-01</td><td>rAF <code>targetTick</code> tidak dibatalkan saat <code>destroy()</code></td><td><span class="pill p2">P2</span></td></tr>
+<tr><td>U-01</td><td><code>aria-expanded</code> tidak di-set pada 2 trigger menu</td><td><span class="pill p2">P2</span></td></tr>
+</table>
+</div>
+<div class="card">
+<table>
+<tr><th>ID</th><th>Temuan</th><th>P</th></tr>
+<tr><td>UI-01</td><td>Tidak ada handler <code>Escape</code> untuk menu</td><td><span class="pill p2">P2</span></td></tr>
+<tr><td>UI-02</td><td>Teks Linux masih <code>start.bat</code> (8 lokasi)</td><td><span class="pill p2">P2</span></td></tr>
+<tr><td>UI-03</td><td>Popup overflow horizontal pada zoom 200% (230 px)</td><td><span class="pill p2">P2</span></td></tr>
+<tr><td>W-02</td><td>Submit A2A ke-9 menunggu 30 s sebelum ditolak</td><td><span class="pill p2">P2</span></td></tr>
+<tr><td>W-03</td><td>Deadline extension = server = harness (30 mnt)</td><td><span class="pill p2">P2</span></td></tr>
+<tr><td>W-04</td><td>Teks error timeout selalu 120 s / 20 s</td><td><span class="pill p2">P2</span></td></tr>
+<tr><td>W-05</td><td>Objek server stale sesudah SIGKILL (intermiten)</td><td><span class="pill p2">P2</span></td></tr>
+<tr><td>W-06</td><td>Monitor lapor <code>alive</code> sebelum <code>ready</code></td><td><span class="pill p3">P3</span></td></tr>
+<tr><td>W-07</td><td>Call A2A harness tanpa metadata atribusi</td><td><span class="pill p3">P3</span></td></tr>
+<tr><td>SEC-07</td><td>Prefix origin <code>chrome-extension://</code> tanpa ID</td><td><span class="pill p3">P3</span></td></tr>
+<tr><td>UI-04</td><td>Selector Gemini <code>fieldset</code> → <code>div</code> (drift live)</td><td><span class="pill p3">P3</span></td></tr>
+</table>
+</div>
+</div>
+
+<h2>Triase — tidak masuk backlog</h2>
+<div class="note">
+Dari 27 KEGAGALAN UI/UX dan 10 security/sandbox pada artefak swarm sebelumnya, sebagian terbukti <b>artefak harness</b> atau <b>sudah diperbaiki</b>: <code>write_file</code> O_NOFOLLOW sudah ada (<span class="mono">workspace_mcp.py:102</span>); <code>git_add</code>/<code>git_diff</code> sudah pakai <code>--</code>; "Start tidak memulai sesi" terbantahkan oleh test stub baru (25/26 lulus); "target tidak berganti label" terbantahkan (T3f lulus); <code>_host_process</code> untuk <code>git rev-parse</code> memakai argv tetap, bukan injeksi. Temuan init tidak dijadikan fix.
+</div>
+
+<h2>Bukti &amp; artefak</h2>
+<div class="card">
+<div class="mono" style="line-height:1.9">
+docs/audit-2026-11-29-plan.md · docs/audit-2026-11-29-todo.md · docs/audit-2026-11-29-fix-log.md<br>
+snapgent-extension/tests/test-ui-start-model-hard.js · test-stability-hard.js<br>
+tests/test_security_hard.py · tests/test_sandbox_hard.py<br>
+scratch/ (swarm sebelumnya): worker_perf_workflow_report.md · audit_uiux_results.json · audit_results.json · audit_metrics.json · haiku_classification_clean.md<br>
+Verifikasi akhir: 251 pytest · 26/26 e2e_live · 7/7 e2e_security_regressions · seluruh node stub-DOM suite · node --check OK · Brave CDP
+</div>
+</div>
+
+<footer>
+Risiko yang harus diketahui: test hard baru sudah GREEN setelah perbaikan. Delapan item backlog sengaja belum diubah (A2A lockout, W-02, W-03 penuh, W-05, W-06, UI-04, origin-ID, DOCS). Live provider matrix tidak dijalankan ulang; selector vendor bisa stale. Test lama `test-core-modules.js` disesuaikan dengan launcher per-OS.
+</footer>
+
+</div>
+</body>
+</html>

@@ -784,10 +784,29 @@
       }
       diag("bridge.disconnectedRetry", { name });
       await new Promise((res) => setTimeout(res, 1200));
+      // The first watchdog was cleared after its race. Reusing that promise
+      // here would wait forever if the retry's worker never answers, so arm a
+      // fresh deadline (and Stop watcher) for attempt two.
+      let retryCapTimer;
+      const retryCap = new Promise((res) => {
+        retryCapTimer = setTimeout(
+          () => res({ ok: false, kind: "timeout", error: "no response from the extension worker" }),
+          timeout + 30000
+        );
+      });
+      let retryUnsub = null;
+      const retryStop = new Promise((res) => {
+        if (A.stop) { res({ ok: false, kind: "stopped" }); return; }
+        retryUnsub = onStop(() => res({ ok: false, kind: "stopped" }));
+      });
       const retry = await Promise.race([
         bg({ type: "call_tool", name, arguments: args, timeout, server: selectedTargetId }),
-        hardCap,
+        retryCap,
+        retryStop,
       ]);
+      clearTimeout(retryCapTimer);
+      if (retryUnsub) retryUnsub();
+      if (retry && retry.kind === "stopped") return "(stopped by user)";
       // The retry itself has to be judged by the same rule. A second attempt
       // that goes out and then drops must NOT be reported as "bridge offline":
       // the tool may have run, and the model would retry it again.
@@ -804,7 +823,7 @@
       }
     }
     if (r.kind === "timeout") {
-      return `ERROR: tool '${name}' timed out after ${name === "execute_luau" ? 20 : 120}s.\n${r.error}\nTry a shorter/simpler call or check that the selected target app is open and responsive.`;
+      return `ERROR: tool '${name}' timed out after ${Math.round(timeout / 1000)}s.\n${r.error}\nTry a shorter/simpler call or check that the selected target app is open and responsive.`;
     }
     if (name === "execute_luau") {
       const err = r.error || "";
@@ -941,10 +960,36 @@
     // Re-send the command list after this many successful tool calls. Kept high
     // so the reminder does not bloat the context too often.
     const REMIND_TOOLS_EVERY = 20;
-    // A site rate limit with a stated cooldown is retryable. Cap it so a stuck
-    // provider cannot keep the loop alive forever.
+    // A site rate limit is retryable after a SHORT capped wait. Cap it so a
+    // stuck provider cannot keep the loop alive forever - and so the loop
+    // never sleeps out a full hourly window (tens of minutes) in one go.
+    // Rudder + Ptero get a gentle ramp instead: the first retry waits only
+    // seconds, later retries grow, and NO single wait (nor the total across
+    // retries) ever exceeds 5 min. A provider may declare its own wait
+    // (Ptero hourly) via retryAfterMs(detail, attempt) - the core still
+    // clamps it to the same ramp, so hits against a closed bucket stay
+    // seconds-to-minutes apart, never a burst and never a long hang.
+    // The 2-retry cap bounds the total spam against a closed bucket.
     const MAX_LIMIT_RETRIES = 2;
+    const LIMIT_WAIT_CAP_MS = 5 * 60 * 1000;
+    const SHORT_RAMP_IDS = new Set(["rudder", "ptero"]);
     let limitRetries = 0;
+    let limitWaitSpentMs = 0;
+    const rampWaitMs = (attempt) => Math.min(2000 * Math.pow(4, attempt - 1), LIMIT_WAIT_CAP_MS);
+    const limitWaitMs = (detail) => {
+      let own = 0;
+      if (typeof P.retryAfterMs === "function") {
+        own = Number(P.retryAfterMs(detail, limitRetries + 1)) || 0;
+      }
+      if (SHORT_RAMP_IDS.has(P.id)) {
+        const wanted = own > 0 ? own : rampWaitMs(limitRetries + 1);
+        const wait = Math.min(wanted, LIMIT_WAIT_CAP_MS - limitWaitSpentMs);
+        return wait > 0 ? wait : 0;
+      }
+      if (own > 0) return own;
+      const stated = ZS.parseRetryAfterMs(detail);
+      return stated > 0 ? stated : 0;
+    };
     ui.showStop(true);
     P.setInputLock(true); // prevent user from typing while the agent is active
     ui.inputCover(true);  // keep the "Agent is working" cover up for the WHOLE loop
@@ -1012,9 +1057,10 @@
 
         if (res.kind === "context_limit") {
           const detail = res.detail || `${P.displayName} reached its context limit.`;
-          const waitMs = ZS.parseRetryAfterMs(detail);
+          const waitMs = limitWaitMs(detail);
           if (waitMs && limitRetries < MAX_LIMIT_RETRIES && !A.stop) {
             limitRetries++;
+            limitWaitSpentMs += waitMs;
             diag("loop.limitRetry", { attempt: limitRetries, waitMs });
             ui.banner("limit", `${P.displayName} rate limited`, detail, { countdownMs: waitMs });
             await sleep(waitMs + 500);
@@ -1032,6 +1078,20 @@
           break;
         }
         if (res.kind === "too_long") {
+          // A too_long reply that is actually an hourly-quota notice (Ptero)
+          // is retryable: wait for the reset instead of ending the task.
+          // A genuine "conversation too long" still ends immediately.
+          const waitMs = limitWaitMs(res.text || res.detail || "");
+          if (waitMs && limitRetries < MAX_LIMIT_RETRIES && !A.stop) {
+            limitRetries++;
+            limitWaitSpentMs += waitMs;
+            diag("loop.limitRetry", { attempt: limitRetries, waitMs, via: "too_long" });
+            ui.banner("limit", `${P.displayName} rate limited`, `Limit - retrying in ${waitMs < 60000 ? Math.max(1, Math.round(waitMs / 1000)) + "s" : Math.max(1, Math.round(waitMs / 60000)) + " min"}.`, { countdownMs: waitMs });
+            await sleep(waitMs + 500);
+            if (A.stop) break;
+            base = await submitAndGetBase(ZS.FEEDBACK.limitRetry);
+            continue;
+          }
           A.lastLoopError = "Conversation is too long. Start a new chat.";
           ui.banner("limit", "Conversation too long",
             `Too long. Start a new chat.`);

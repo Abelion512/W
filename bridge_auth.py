@@ -225,6 +225,10 @@ def host_allowed(host: Optional[str]) -> bool:
     name = host.strip().lower()
     if not name:
         return True
+    # HTTP Host has no userinfo component. Anything carrying '@' is a
+    # rebinding/proxy trick, not a loopback literal.
+    if "@" in name:
+        return False
     if name.startswith("["):
         # IPv6 literal, e.g. "[::1]:17613".
         end = name.find("]")

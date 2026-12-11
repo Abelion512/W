@@ -7,16 +7,16 @@ set -u
 # MCP servers (restart_mcp), which re-reads config.json.
 #
 # Usage:
-#   bash switch-project.sh CyClops
-#   bash switch-project.sh /path/to/project
-#   bash switch-project.sh ../CyClops
+#   bash sw.sh CyClops
+#   bash sw.sh /path/to/project
+#   bash sw.sh ../CyClops
 
 SCRIPT_DIR="$(cd -- "$(dirname "$0")" && pwd)"
 ZS_TERMINAL_WORKDIR="${PWD}"
 arg="${1:-}"
 
 if [ -z "$arg" ]; then
-    echo "Usage: bash switch-project.sh <project name or path>"
+    echo "Usage: bash sw.sh <project name or path>"
     exit 1
 fi
 

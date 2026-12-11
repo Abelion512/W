@@ -158,6 +158,14 @@ html.zs-light {
   font-family: var(--zs-font-ui);
 }
 
+/* Some hosts (measured on Gemini's zero-state composer) set
+   pointer-events:none on the inline container the bar is injected into.
+   Pointer events inherit, so without an explicit opt-in the whole toolbar
+   looks normal but elementFromPoint hits the site's input instead. */
+#zs-bar,
+#zs-bar button,
+#zs-bar select { pointer-events: auto; }
+
 /* ── composer halo: follows the site's input box, click-through ──────────── */
 #zs-composer-glow {
   position: fixed; display: none; pointer-events: none;

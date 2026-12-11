@@ -31,9 +31,10 @@ A2A_URL = "http://127.0.0.1:17614/"
 TOKEN_PATH = Path.home() / ".snapgent" / "a2a_token"
 LEDGER_DIR = Path(os.environ.get("ZS_LOOP_DIR", str(Path(__file__).resolve().parent / ".snapgent" / "loops")))
 MAX_OUTPUT_CHARS = 3000
-# Must not be shorter than the A2A server deadline: a client-side 600s cap
-# killed tasks while the web model was still working (>7 min runs are normal).
-DEFAULT_TIMEOUT = 1800
+# Keep the HTTP client deadline slightly ABOVE the server's 30-minute default
+# so the client cannot give up while the tab is still working. The server
+# deadline is also sent explicitly as metadata.timeoutMs.
+DEFAULT_TIMEOUT = 1860
 
 
 def _tail(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
@@ -188,6 +189,11 @@ def run_loop(
             "taskCategory": category,
             "modelTier": tier,
             "contextFiles": files,
+            # Attribution so the audit ledger can tell a harness run apart
+            # from an interactive operator task.
+            "harness": "harness_loop",
+            "agentId": "harness-loop",
+            "sessionId": loop_id,
         }
         if provider:
             metadata["provider"] = provider
@@ -265,7 +271,7 @@ def a2a_submit(prompt: str, metadata: Dict[str, Any], timeout: float = DEFAULT_T
                 "role": "ROLE_USER",
                 "parts": [{"text": prompt}],
             },
-            "metadata": metadata,
+            "metadata": {**metadata, "timeoutMs": int(timeout * 1000)},
         },
     }
     request = urllib.request.Request(

@@ -67,7 +67,7 @@ def main(root_override: Optional[str] = None) -> int:
             servers.pop(stale, None)
 
         # Write via a same-directory temp file + atomic replace: the running
-        # bridge may reload config.json at any moment (switch-project.sh), so
+        # bridge may reload config.json at any moment (sw.sh), so
         # it must never observe a half-written file.
         payload = json.dumps(configuration, indent=2, ensure_ascii=False) + "\n"
         # Unique O_EXCL temp: a predictable name lets a local attacker plant a

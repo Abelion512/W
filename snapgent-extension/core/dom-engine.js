@@ -524,7 +524,7 @@ const ZSDomEngine = (() => {
         // "Conversation too long" / "server busy" notices are always SHORT system
         // messages; gating on a short reply stops the model's own long output
         // (which may quote those phrases) from tripping them.
-        if (r.length < 400 && P.isTooLongMsg(r)) return { kind: "too_long" };
+        if (r.length < 400 && P.isTooLongMsg(r)) return { kind: "too_long", text: r, detail: r.slice(0, 240) };
         // Hold off on any "unparseable command" verdict while the provider reports
         // this turn's text is not yet a settled read. Qwen's A/B "dual" turn is the
         // case: its network tap flips `done` the instant the SSE ends, but the

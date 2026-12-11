@@ -1,0 +1,13 @@
+[05:22:35] live agent card: Snapgent Web Chat / 1.0
+[05:22:35] existing Gemini tab kept untouched: Google Gemini
+[05:22:35] bridge WS connected (attempt 1)
+[05:22:36] opened dedicated Gemini tab 93B6BBB661ED
+[05:22:40] extension injected in new tab; state=Run Linux_Start.sh
+[05:22:40] dedicated tab fronted for A2A task
+[05:22:40] A2A heavy task submitted id=task-553cdcd9e6e44d9c988ae2385c82ee62 state=TASK_STATE_SUBMITTED
+[05:23:10] CDP ok: bar=True 'No agent. Open a new chat.' replies=1
+[05:47:48] A2A state -> TASK_STATE_FAILED at 1507.7s
+[05:47:48] A2A final TASK_STATE_FAILED in 1507.8s, reply=39 chars
+[05:52:41] tab cleanup: HTTPError: HTTP Error 404: Not Found
+[05:52:41] DONE verdict=REVIEW elapsed=1800.4s pongs=361/361 cdp=1/59
+[05:52:41] reports: /media/abelion/Isaf/ican/project/webmcp/artifacts/live_brave_30m_stability.json / /media/abelion/Isaf/ican/project/webmcp/artifacts/live_brave_30m_stability.md

@@ -112,22 +112,36 @@ const PROVIDER_CAPABILITIES = {
 // must be able to see its limit message for themselves.
 const LIMIT_RE = /(quota|rate.?limit|rate limited|too many requests|free tier|free allowance|limit reached|usage limit|daily limit|hourly limit|token limit|per hour|1,000,000|try again in|resets? (?:in|at)|captcha|sign in to continue)/i;
 const LIMIT_COOLDOWN_MS = 60 * 60 * 1000;
+// Rudder's chat is unlimited, so a limit-shaped error there (its per-message
+// character cap, a transient busy notice) must never sideline it from routing.
+const LIMIT_EXEMPT = new Set(["rudder"]);
 const limitedUntil = new Map(); // provider -> epoch ms
 
 // A site may state its own cooldown ("in 31 s"). Use it so routing can return
 // to that provider as soon as the site allows, instead of a blanket hour.
-function limitCooldownMs(error) {
+function limitCooldownMs(error, provider) {
   const text = String(error || "");
   const seconds = text.match(/\b(\d+)\s*(?:s|sec|secs|second|seconds)\b/i);
   if (seconds) return Math.min(Math.max(Number(seconds[1]) * 1000, 5000), LIMIT_COOLDOWN_MS);
   const minutes = text.match(/\b(\d+)\s*(?:m|min|mins|minute|minutes)\b/i);
   if (minutes) return Math.min(Math.max(Number(minutes[1]) * 60000, 5000), LIMIT_COOLDOWN_MS);
+  // Ptero's allowance is a per-hour token bucket: it frees at the next clock
+  // hour, not one hour after the error. The sideline starts SMALL (10s) and
+  // the content loop ramps its own retries toward the same 5-min ceiling, so
+  // Ptero re-enters routing quickly instead of disappearing for the rest of
+  // the hour - and no burst of sends hammers a still-closed bucket.
+  if (provider === "ptero" && /hourly|per hour|token limit|1,000,000/i.test(text)) {
+    const intoHour = Date.now() % LIMIT_COOLDOWN_MS;
+    const untilNextHour = intoHour === 0 ? 1000 : LIMIT_COOLDOWN_MS - intoHour + 1000;
+    const firstHit = !limitedUntil.has(provider) || limitedUntil.get(provider) <= Date.now();
+    return Math.min(firstHit ? 10000 : untilNextHour, 5 * 60 * 1000);
+  }
   return LIMIT_COOLDOWN_MS;
 }
 
 function markProviderLimited(provider, error) {
-  if (!provider || !LIMIT_RE.test(String(error || ""))) return false;
-  limitedUntil.set(provider, Date.now() + limitCooldownMs(error));
+  if (!provider || LIMIT_EXEMPT.has(provider) || !LIMIT_RE.test(String(error || ""))) return false;
+  limitedUntil.set(provider, Date.now() + limitCooldownMs(error, provider));
   try {
     const plain = Object.fromEntries(limitedUntil);
     const stored = chrome.storage.local.set({ limitedUntil: plain });
@@ -137,6 +151,7 @@ function markProviderLimited(provider, error) {
 }
 
 function isProviderLimited(provider, now = Date.now()) {
+  if (LIMIT_EXEMPT.has(provider)) return false;
   const until = limitedUntil.get(provider) || 0;
   if (until <= now) { limitedUntil.delete(provider); return false; }
   return true;
@@ -185,6 +200,11 @@ function routeFor(metadata) {
     if (derived) baseRoute = { tier: derived, providers: TIER_PROVIDERS[derived] };
   }
   if (!baseRoute) return null;
+  // Callers that own several tabs of the same provider can pin one by target
+  // id or URL fragment. tabForRoute already honours both; routeFor must pass
+  // them through or the A2A task lands on whichever tab happens to be active.
+  if (Number.isInteger(m.tabId)) baseRoute = { ...baseRoute, tabId: m.tabId };
+  if (typeof m.tabUrl === "string" && m.tabUrl) baseRoute = { ...baseRoute, tabUrl: m.tabUrl };
 
   // Sidelining happens BEFORE capability filters so the shortened chain is the
   // one capability filtering operates on. If every provider in the chain is

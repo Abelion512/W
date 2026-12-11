@@ -1,0 +1,64 @@
+{
+  "started_utc": "2026-11-29T05:54:28Z",
+  "duration_target_s": 1800,
+  "bridge": {
+    "connects": 1,
+    "disconnects": 0,
+    "pings_sent": 4,
+    "pongs": 4,
+    "missed_pongs": 0,
+    "latencies_ms": [
+      11.88,
+      5.54,
+      0.62,
+      1.6
+    ],
+    "status_frames": 0,
+    "tool_calls": 1,
+    "tool_ok": 1,
+    "tool_latencies_ms": [
+      12.66
+    ]
+  },
+  "cdp": {
+    "checks": 0,
+    "ok": 0,
+    "bar_missing": 0,
+    "states": [],
+    "errors": []
+  },
+  "task": {
+    "id": null,
+    "submitted": false,
+    "submitted_s": null,
+    "states": [],
+    "final_state": null,
+    "final_s": null,
+    "reply_chars": 0,
+    "reply_head": "",
+    "poll_errors": 0
+  },
+  "events": [
+    "[05:54:28] live agent card: Snapgent Web Chat / 1.0",
+    "[05:54:28] existing Gemini tab kept untouched: Google Gemini",
+    "[05:54:28] bridge WS connected (attempt 1)",
+    "[05:54:29] opened dedicated Gemini tab 6E9F2DB8378A",
+    "[05:54:33] extension injected in new tab; state=Run Linux_Start.sh",
+    "[05:54:33] dedicated tab fronted for A2A task",
+    "[05:54:34] preflight state='Ready.' replies=0",
+    "[05:54:46] dedicated tab closed; original tab restored"
+  ],
+  "finished_utc": "2026-11-29T05:54:46Z",
+  "elapsed_s": 12.0,
+  "summary": {
+    "soak_minutes": 0.2,
+    "ping_pong_ratio": 1.0,
+    "ping_latency_p50_ms": 5.54,
+    "ping_latency_p95_ms": 11.88,
+    "ping_latency_max_ms": 11.88,
+    "tool_calls_ok": "1/1",
+    "cdp_checks_ok": "0/0",
+    "task_final_state": null,
+    "verdict": "PASS"
+  }
+}

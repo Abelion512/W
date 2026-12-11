@@ -742,7 +742,9 @@ function check(name, cond, detail) {
   const hasStrongTag = (n) => !!n && (n.tagName === "STRONG" || (n.children || []).some(hasStrongTag));
   const stateRenderedText = collectTexts(zsState);
   check("ui-controller renders <b> as <strong> with zero literal tags",
-    hasStrongTag(zsState) && stateRenderedText.includes("start.bat") && !/<b>|<\/b>/.test(stateRenderedText),
+    hasStrongTag(zsState) &&
+      /(?:start\.bat|Linux_Start\.sh|MacOS_Start\.command)/.test(stateRenderedText) &&
+      !/<b>|<\/b>/.test(stateRenderedText),
     { hasStrong: hasStrongTag(zsState), stateRenderedText });
 
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"));

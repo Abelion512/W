@@ -364,6 +364,25 @@ const ZSProvider = (() => {
     return getEditor() ? null : "The Ptero input box is not available.";
   }
   const isTooLongMsg = (text) => RE.tooLong.test(text || "");
+  // The core ramps the wait (seconds first, capped at 5 min total across
+  // retries) for Rudder+Ptero. Ptero's own hint is "the bucket frees at the
+  // next clock hour"; the FIRST retry only needs a short settle - a later
+  // retry that still hits the limit waits longer. So retryAfterMs grows with
+  // the attempt the core passes in: attempt 1 = ~10s, attempt 2 = ~40s,
+  // then it keeps doubling toward the core's 5-min ceiling. The core also
+  // clamps whatever we return, so this can never sleep out the whole hour.
+  const RETRY_BASE_MS = 10000;
+  const RETRY_MAX_MS = 5 * 60 * 1000;
+  const HOURLY_RE = /hourly limit|token limit|per hour|1,000,000/i;
+  const hasHourlyLimit = (text) => HOURLY_RE.test(text || "");
+  const retryAfterMs = (text, attempt) => {
+    if (!hasHourlyLimit(text)) return 0;
+    const n = Math.max(1, Number(attempt) || 1);
+    const ramp = RETRY_BASE_MS * Math.pow(4, n - 1);
+    const intoHour = Date.now() % 3600000;
+    const untilNextHour = intoHour === 0 ? 1000 : 3600000 - intoHour + 1000;
+    return Math.min(ramp, untilNextHour, RETRY_MAX_MS);
+  };
   const isBusyMsg = (text) => RE.busy.test(text || "");
   const conversationKey = () => {
     const items = allItems();
@@ -446,7 +465,7 @@ const ZSProvider = (() => {
     setInputLock, typeAndSend, stopGeneration,
     isGenerating, isBusyNow, isHardGenerating, turnHalted,
     enforceComposer, ensureComposerReady,
-    scanError, isTooLongMsg, isBusyMsg,
+    scanError, isTooLongMsg, isBusyMsg, hasHourlyLimit, retryAfterMs,
     attachImages: () => false,
     clearAttachments: () => {},
     conversationKey, installSendHooks, findToolBlockSpot,

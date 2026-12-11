@@ -59,6 +59,13 @@ const P = new Function(fs.readFileSync(__dirname + "/../providers/base.js", "utf
 const ok = (m, c) => { console.log((c ? "PASS" : "FAIL") + "  " + m); if (!c) process.exitCode = 1; };
 const mkIn = (ic, fn) => { const b = el("button", { click: fn }, [el("mat-icon", { attrs: { fonticon: ic } })]); return { box: el("input-area-v2", {}, [el("div", { class: "ql-editor", attrs: { contenteditable: "true" } }), b]), b }; };
 ok("WEDGE_MS === 30000", P.__test.WEDGE_MS === 30000);
+// A visible side drawer covers the composer; our band and halo must not paint
+// over it (measured live: halo crossed from x=16 into a 320px-wide sidebar).
+setDOM([el("div", { class: "mat-drawer-backdrop mat-drawer-shown", getClientRects: () => [{ width: 730, height: 798 }] })]);
+ok("visible Gemini drawer is an overlay blocker", P.overlayBlocking && P.overlayBlocking() === true);
+setDOM([el("div", { class: "mat-drawer-backdrop" })]);
+ok("closed drawer is not an overlay blocker", !P.overlayBlocking || P.overlayBlocking() === false);
+
 setDOM([el("mat-progress-bar")]); ok("progress bar -> working", P.__test.isTaskModeWorking());
 setDOM([el("div", { attrs: { role: "progressbar" } })]); ok("role=progressbar -> working", P.__test.isTaskModeWorking());
 setDOM([el("div", { attrs: { "aria-busy": "true" } })]); ok("aria-busy -> working", P.__test.isTaskModeWorking());

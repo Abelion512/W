@@ -25,7 +25,7 @@ mkdir -p "$UNIT_DIR" "$ENV_DIR"
 if [[ ! -f "$ENV_FILE" ]]; then
     cat > "$ENV_FILE" <<EOF
 # Workspace root the MCP server is scoped to. Change if needed.
-# Workspace root is read from config.json; change it with switch-project.sh.
+# Workspace root is read from config.json; change it with sw.sh.
 # Optional: pin the bridge port, A2A timeout and token file location.
 # ZS_BRIDGE_PORT=17613
 # ZS_A2A_TIMEOUT_MS=1800000

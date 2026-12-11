@@ -47,9 +47,9 @@ def _safe_relpath(raw: Any, root: Path) -> Path:
         raise ContextSandboxError("bridge internal path is not available as context")
     try:
         resolved = (root / candidate).resolve()
-    except (OSError, ValueError) as error:
-        # NUL bytes and other malformed names must be skipped, not abort the
-        # whole task: prepare()'s contract is that bad entries go to skipped.
+    except (OSError, ValueError, RuntimeError) as error:
+        # NUL bytes and symlink loops must be skipped, not abort the whole
+        # task: prepare()'s contract is that bad entries go to skipped.
         raise ContextSandboxError(str(error)) from error
     if resolved != root and root not in resolved.parents:
         raise ContextSandboxError("path escapes the repository root")

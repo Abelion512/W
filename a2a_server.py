@@ -198,7 +198,7 @@ class A2AServer:
         rate_limit: int = MAX_REQUESTS_PER_MINUTE,
         on_cancel: Optional[Callable[[str], None]] = None,
         audit_log: Optional[Any] = None,
-        slot_wait_seconds: float = 30.0,
+        slot_wait_seconds: float = 1.0,
     ) -> None:
         self.submit = submit
         self.host = host

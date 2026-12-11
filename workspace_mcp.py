@@ -40,6 +40,14 @@ SAFE_PROJECT_SCRIPTS = {"build", "check", "format", "lint", "test", "typecheck"}
 # via another interpreter (python -c, node -e, ...). It only stops the most
 # common footguns from a confused agent: privilege escalation and raw-disk
 # destruction. Deny is checked before any execution (approval-gate rule 1).
+# Absolute arguments are normally left to bwrap (e.g. `ls /home` is a valid
+# sandbox check), but well-known host secret files must never be readable even
+# through the read-only root bind.
+SENSITIVE_HOST_PATHS = (
+    "/etc/passwd", "/etc/shadow", "/etc/sudoers", "/etc/ssh/",
+    "/root/.ssh/", "/root/.snapgent/", "/.ssh/",
+)
+
 BLOCKED_COMMANDS = {
     "sudo", "su", "doas", "pkexec",
     "dd", "mkfs", "mkfs.ext4", "mkfs.xfs", "mkfs.btrfs", "mkfs.vfat",
@@ -654,7 +662,29 @@ def read_file(path: str) -> str:
     target = normalize_target(path, root)
     if not target.is_file():
         raise FileNotFoundError(f"File not found: {path}")
-    content = target.read_text(encoding="utf-8", errors="replace")
+    # Open through the validated parent dirfd with O_NOFOLLOW: a final
+    # component swapped for an escaping symlink after validation cannot be
+    # read. Compare the opened inode path to the validated target as well.
+    descriptor = _parent_fd(target, root)
+    handle = None
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            handle = os.open(target.name, flags, dir_fd=descriptor)
+        except OSError:
+            # The final component became a symlink after validation. Refuse to
+            # follow it; an empty result is safer than leaking the target.
+            return ""
+        opened = Path(os.readlink(f"/proc/self/fd/{handle}")).resolve()
+        if opened != target:
+            raise ValueError(f"Path escapes workspace root: {path}")
+        with os.fdopen(handle, "r", encoding="utf-8", errors="replace") as stream:
+            handle = None
+            content = stream.read()
+    finally:
+        if handle is not None:
+            os.close(handle)
+        os.close(descriptor)
     if len(content) > MAX_FILE_CHARS:
         return content[:MAX_FILE_CHARS] + "\n[truncated]"
     return content
@@ -687,7 +717,7 @@ def read_file_lines(path: str, start_line: int = 1, end_line: int = 200) -> str:
         raise ValueError("Read at most 1000 lines per request.")
     selected = []
     used = 0
-    for number, text in _iter_file_lines(path, start_line, end_line + 1):
+    for number, text in _iter_file_lines(path, start_line, end_line):
         if used + len(text) > MAX_FILE_CHARS:
             selected.append(f"{number}: {text[:max(0, MAX_FILE_CHARS - used)]}")
             selected.append("[truncated]")
@@ -990,6 +1020,11 @@ def _assert_command_contained(command: str, extra_args: List[str], root: Path) -
             continue
         if ".." in re.split(r"[/\\]", value):
             raise ValueError(f"Path escapes workspace root: {value}")
+        if isinstance(value, str) and value.startswith("/"):
+            normalised = os.path.normpath(value)
+            if any(normalised == p.rstrip("/") or normalised.startswith(p)
+                   for p in SENSITIVE_HOST_PATHS):
+                raise ValueError(f"Path escapes workspace root: {value}")
     executable = Path(command.strip())
     # Always resolve, including a bare "./alias": a relative symlink in the
     # workspace can point at a blocked host binary while its own name is benign.

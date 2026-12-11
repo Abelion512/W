@@ -11,6 +11,7 @@ import secrets
 import signal
 import sys
 import time
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -112,7 +113,10 @@ BIG_PAYLOAD_THREAD_BYTES = 256 * 1024
 # Cap a single incoming WebSocket frame so a client cannot make websockets
 # buffer an unbounded JSON string. Kept equal to the transport `max_size` in
 # run(); handle_client rejects at this boundary with a structured error.
-MAX_REQUEST_FRAME_BYTES = 16 * 1024 * 1024
+MAX_REQUEST_FRAME_BYTES = 2 * 1024 * 1024
+# Incoming client frames are prompts, not tool output. 2 MB keeps the same
+# transport ceiling as the A2A HTTP body and stops a hostile frame before parse.
+MAX_TOOL_RESULT_CHARS = 200_000
 
 LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
 
@@ -490,6 +494,16 @@ def _prose(text: str) -> str:
     return _FENCED_CODE_BLOCK.sub(" ", text)
 
 
+# Homoglyphs (fullwidth @) and zero-width joiners/spaces let a caller spell a
+# search intent or an email so the regex misses it. Normalise before matching;
+# keep the original prompt for everything else.
+_ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u200e\u200f\u2060\ufeff"), None)
+
+
+def _guard_text(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).translate(_ZERO_WIDTH)
+
+
 def web_search_pii_violations(prompt: str, metadata: Optional[Dict[str, Any]] = None) -> List[str]:
     """Return PII categories present when a prompt asks for a web search.
 
@@ -498,11 +512,12 @@ def web_search_pii_violations(prompt: str, metadata: Optional[Dict[str, Any]] = 
     """
     if not isinstance(prompt, str) or not prompt:
         return []
-    meta = metadata or {}
+    meta = metadata if isinstance(metadata, dict) else {}
     forced = bool(meta.get("webSearch") or meta.get("needsWeb") or meta.get("needs_web"))
-    if not forced and not _WEB_SEARCH_INTENT.search(_prose(prompt)):
+    normalised = _guard_text(prompt)
+    if not forced and not _WEB_SEARCH_INTENT.search(_prose(normalised)):
         return []
-    return [name for name, pattern in _PII_PATTERNS.items() if pattern.search(prompt)]
+    return [name for name, pattern in _PII_PATTERNS.items() if pattern.search(normalised)]
 
 
 def _write_server_config(server_id: str, remove: bool, request: Dict[str, Any]) -> None:
@@ -548,6 +563,10 @@ class Bridge:
         self.token = token
         self._disconnect_grace: float = max(0.0, float(disconnect_grace))
         self._reject_log: Dict[str, Tuple[float, int]] = {}
+        # Pairing brute-force defence: repeated bad tokens open a short window
+        # in which every handshake, valid or not, is refused.
+        self._auth_failures = 0
+        self._auth_cooldown_until = 0.0
         self._rotate_lock = asyncio.Lock()
         # Serializes config read-modify-write now that it runs in a worker thread.
         self._config_lock = asyncio.Lock()
@@ -678,7 +697,10 @@ class Bridge:
         return [
             {
                 "id": server.server_id,
-                "alive": server.alive,
+                # A spawned child still running initialize/tools-list has no
+                # tools yet. Consumers polling `alive` alone must not act on it.
+                "alive": server.alive and (server.ready or len(server.tools) > 0),
+                "starting": server.alive and not server.ready,
                 "ready": server.ready,
                 "tools": len(server.tools) if server.alive else 0,
                 "pid": server.process.pid if server.process else None,
@@ -1214,6 +1236,11 @@ class Bridge:
             log("extension disconnected")
 
     async def handle_client(self, websocket: Any, _path: Optional[str] = None) -> None:
+        if time.monotonic() < self._auth_cooldown_until:
+            self._log_rejection("cooldown", "rejected handshake during pairing cooldown")
+            self._audit.record("bridge.handshake_rejected", reason="pairing_cooldown")
+            await self._reject_handshake(websocket, "too many failed pairing attempts")
+            return
         origin = header_value(websocket, "Origin")
         host = header_value(websocket, "Host")
         if not host_allowed(host):
@@ -1244,6 +1271,10 @@ class Bridge:
         presented = presented_token(websocket) if self.token else ""
         has_token = bool(presented and token_matches(presented, self.token))
         if self.token and token_required_for(origin) and not has_token:
+            self._auth_failures += 1
+            if self._auth_failures >= 20:
+                self._auth_cooldown_until = time.monotonic() + 30.0
+                self._log_rejection("cooldown", "pairing cooldown after repeated bad tokens")
             self._log_rejection(
                 "token", "rejected client with a missing or invalid bridge token"
             )
@@ -1254,6 +1285,8 @@ class Bridge:
             )
             await self._reject_handshake(websocket, "bridge token required")
             return
+        if has_token:
+            self._auth_failures = 0
         self._client_token_auth[websocket] = has_token
         async with self._client_lock:
             self.clients.add(websocket)
@@ -1418,6 +1451,19 @@ class Bridge:
                 {"type": "error", "id": request_id, "error": f"Unknown bridge request: {kind}"},
             )
 
+    async def _inline_restart_server(self, server: MCPServer, tool_name: str) -> bool:
+        """Restart one server inline; return True when its tools are resolvable."""
+        if server.next_restart_at > time.monotonic():
+            return False
+        log(f"[{server.server_id}] restarting before tool call {tool_name}.")
+        if await server.start():
+            server.next_restart_at = 0.0
+            resolved, _ = self._resolve_tool(tool_name)
+            return resolved is not None
+        delay = server.record_restart_failure()
+        log(f"[{server.server_id}] restart failed; backing off {delay:.0f}s before the next attempt.")
+        return False
+
     async def _call_tool(self, websocket: Any, request: Dict[str, Any]) -> None:
         started = time.monotonic()
         request_id = request.get("id")
@@ -1490,23 +1536,18 @@ class Bridge:
             for candidate in candidates:
                 if candidate.alive:
                     continue
-                # Respect the monitor's backoff here too: a crash-looping
-                # server must not get a fresh spawn attempt on every tool
-                # call, and failures must feed the backoff schedule.
-                if candidate.next_restart_at > time.monotonic():
-                    continue
-                log(f"[{candidate.server_id}] restarting before tool call {name}.")
-                if await candidate.start():
-                    candidate.next_restart_at = 0.0
+                if await self._inline_restart_server(candidate, name):
                     server, tool_name = self._resolve_tool(name)
                     if server is not None:
                         break
-                else:
-                    delay = candidate.record_restart_failure()
-                    log(
-                        f"[{candidate.server_id}] restart failed; "
-                        f"backing off {delay:.0f}s before the next attempt."
-                    )
+        # A server can be RESOLVED from cached tools yet already be dead (the
+        # reader task may not have marked it dead yet). Restart it inline
+        # instead of letting call_tool raise on a stale process object.
+        if server is not None and not server.alive:
+            if await self._inline_restart_server(server, name):
+                server, tool_name = self._resolve_tool(name)
+            else:
+                server = None
         # Isolation: the extension states which server is selected. The bridge refuses to
         # run a tool that belongs to any other server (requests without the field keep
         # the old behaviour).
@@ -1574,6 +1615,9 @@ class Bridge:
                 except (TypeError, ValueError):
                     text_parts.append(str(structured))
             text = "\n".join(text_parts)
+            if len(text) > MAX_TOOL_RESULT_CHARS:
+                marker = "\n[truncated]"
+                text = text[:MAX_TOOL_RESULT_CHARS - len(marker)] + marker
             if result.get("isError"):
                 self._record_tool_audit(
                     name, server_id, arguments, prompt_id, started, False, "tool_error",

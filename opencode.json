@@ -1,0 +1,16 @@
+{
+  "mcp": {
+    "servers": {
+      "workspace": {
+        "type": "local",
+        "command": [
+          "/usr/bin/python3",
+          "/media/abelion/Isaf/ican/project/webmcp/workspace_mcp.py"
+        ],
+        "environment": {
+          "ZS_WORKSPACE_ROOT": "/media/abelion/Isaf/ican/project/webmcp"
+        }
+      }
+    }
+  }
+}

@@ -387,6 +387,21 @@ const ok = (name, cond, detail) => {
   ok("isTooLongMsg matches Ptero context/hourly limit notices",
     P.isTooLongMsg("Hourly token limit reached (1,000,000 tokens per hour)") &&
     P.isTooLongMsg("Conversation is too long for context limit"));
+  ok("retryAfterMs for the hourly notice is capped at 5 min, never the full hour",
+    P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).") > 0 &&
+    P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).") <= 5 * 60 * 1000,
+    P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour)."));
+  ok("retryAfterMs starts in seconds and grows with the attempt (ramps, no long hang)",
+    P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 1) <= 30000 &&
+    P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 2) >=
+      P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 1) &&
+    P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 9) <= 5 * 60 * 1000,
+    { a1: P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 1),
+      a2: P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 2) });
+  ok("retryAfterMs returns 0 for non-limit text (no wait injected)",
+    P.retryAfterMs("Conversation is too long for context limit") === 0 &&
+    P.hasHourlyLimit("Hourly token limit reached") === true &&
+    P.hasHourlyLimit("Conversation is too long for context limit") === false);
 }
 
 // 6. promptExtra reminds model to keep JSON blocks compact (<12 lines) and avoid built-in actions

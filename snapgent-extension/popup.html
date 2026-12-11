@@ -272,6 +272,18 @@
       background: var(--code-bg);
     }
 
+    /* Narrow viewport / 200% zoom: three action buttons cannot fit at 230px.
+       Drop to two columns and tighten padding so no control escapes. */
+    @media (max-width: 360px) {
+      body { width: auto; }
+      .wrap { padding: 12px 10px 14px; }
+      .card { padding: 12px 10px; }
+      header { gap: 6px; }
+      h1 { font-size: 15px; }
+      .actions { grid-template-columns: 1fr 1fr; gap: 7px; }
+      button { padding: 8px 6px; font-size: 12px; }
+    }
+
     @media (prefers-reduced-motion: reduce) {
       * { transition: none !important; }
     }

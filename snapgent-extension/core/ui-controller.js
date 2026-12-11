@@ -10,6 +10,16 @@ const ZSUiController = (() => {
     "checked", "readOnly", "rows", "placeholder", "accept",
   ]);
   const CHEVRON_SHAPES = [["polyline", { points: "6 9 12 15 18 9" }]];
+  // The launcher shipped in this repo differs by OS. Never tell a Linux user
+  // to run a Windows batch file.
+  const LAUNCHER = (() => {
+    const hint = (typeof navigator !== "undefined" &&
+      (navigator.userAgentData && navigator.userAgentData.platform ||
+       navigator.platform || navigator.userAgent)) || "";
+    if (/Mac/i.test(hint)) return "MacOS_Start.command";
+    if (/Win/i.test(hint)) return "start.bat";
+    return "Linux_Start.sh";
+  })();
 
   function domEl(tag, attrs, ...children) {
     const node = document.createElement(tag);
@@ -101,7 +111,7 @@ const ZSUiController = (() => {
 
     let root, bar, stateEl, actionBtn, stopBtn, targetSelect, targetWrap, switchBtn, menuEl, unstableEl;
     let targetBtn, targetMenuEl;
-    let cover, coverRaf, barRaf, coverNow;
+    let cover, coverRaf, barRaf, targetRaf, coverNow;
     let themeObs = null, themeTimer = null, destroyed = false;
     const disposers = [];
     function track(target, type, fn, opts) {
@@ -227,23 +237,31 @@ const ZSUiController = (() => {
       // Custom MCP target dropdown (same look as the Switch AI menu). The hidden
       // <select> stays the data source so the existing change handler is reused.
       const targetTick = () => {
-        if (targetMenuEl.hidden) return;
+        targetRaf = null;
+        if (destroyed || targetMenuEl.hidden) return;
         positionTargetMenu();
-        requestAnimationFrame(targetTick);
+        targetRaf = requestAnimationFrame(targetTick);
       };
       targetBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (menuEl) menuEl.hidden = true;
+        if (menuEl) {
+          menuEl.hidden = true;
+          switchBtn.setAttribute("aria-expanded", "false");
+        }
         targetMenuEl.hidden = !targetMenuEl.hidden;
+        targetBtn.setAttribute("aria-expanded", String(!targetMenuEl.hidden));
         if (!targetMenuEl.hidden) {
           renderTargetMenu();
           positionTargetMenu();
-          requestAnimationFrame(targetTick);
+          if (targetRaf == null) targetRaf = requestAnimationFrame(targetTick);
         }
       });
       track(document, "click", (e) => {
         if (targetMenuEl.hidden) return;
-        if (!targetMenuEl.contains(e.target) && !targetBtn.contains(e.target)) targetMenuEl.hidden = true;
+        if (!targetMenuEl.contains(e.target) && !targetBtn.contains(e.target)) {
+          targetMenuEl.hidden = true;
+          targetBtn.setAttribute("aria-expanded", "false");
+        }
       }, true);
       bar.classList.add(`zs-prov-${P.id}`); // lets CSS tune per-site (e.g. font)
       // Provider hook on <html> so overlay.css can tune site-specific CHIP layout
@@ -266,12 +284,18 @@ const ZSUiController = (() => {
       // section (last), the model button opens at the top with Switch AI.
       const toggleMenu = (toSupport) => {
         menuEl.hidden = !menuEl.hidden;
+        switchBtn.setAttribute("aria-expanded", String(!menuEl.hidden));
         if (!menuEl.hidden) {
           // Rebuild on every open, not just once at page load: the initial
           // buildMenu() call runs before the bridge status (server list/health)
           // has arrived, so the very first render always shows an empty/stale
           // target selector otherwise - nothing ever refreshed it after.
           buildMenu();
+          // Commit geometry now. The continuous placeBar loop normally does
+          // this on the next frame, but after an extension restart that loop
+          // may be stale and the menu would sit at its static position,
+          // off-screen and over the composer/sidebar (measured on Gemini).
+          if (bar) positionMenu(bar.getBoundingClientRect());
           // On a FRESH open, menuEl has no max-height yet - that's only applied by
           // placeBar()'s positioning pass, which runs on the next rAF tick (it's a
           // separate loop, not synchronous with this click). Without it the panel
@@ -285,13 +309,41 @@ const ZSUiController = (() => {
           });
         }
       };
-      switchBtn.addEventListener("click", (e) => { e.stopPropagation(); if (targetMenuEl) targetMenuEl.hidden = true; toggleMenu(false); });
+      switchBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (targetMenuEl) {
+          targetMenuEl.hidden = true;
+          targetBtn.setAttribute("aria-expanded", "false");
+        }
+        toggleMenu(false);
+      });
       openMenuFn = (toSupport) => { if (menuEl.hidden) toggleMenu(toSupport); };
       track(document, "click", (e) => {
         if (menuEl.hidden) return;
-        if (!menuEl.contains(e.target) && !switchBtn.contains(e.target))
+        if (!menuEl.contains(e.target) && !switchBtn.contains(e.target)) {
           menuEl.hidden = true;
+          switchBtn.setAttribute("aria-expanded", "false");
+        }
       }, true);
+      // Escape is the expected dismiss key for both popups and returns focus
+      // to the trigger so keyboard users do not land back at the document.
+      track(document, "keydown", (e) => {
+        if (e.key !== "Escape" && e.key !== "Esc") return;
+        let closed = false;
+        if (!menuEl.hidden) {
+          menuEl.hidden = true;
+          switchBtn.setAttribute("aria-expanded", "false");
+          if (typeof switchBtn.focus === "function") switchBtn.focus();
+          closed = true;
+        }
+        if (!targetMenuEl.hidden) {
+          targetMenuEl.hidden = true;
+          targetBtn.setAttribute("aria-expanded", "false");
+          if (typeof targetBtn.focus === "function") targetBtn.focus();
+          closed = true;
+        }
+        if (closed && typeof e.preventDefault === "function") e.preventDefault();
+      });
 
       applyTheme();
       // Event-driven theme tracking (replaces 2s setInterval polling).
@@ -891,7 +943,7 @@ const ZSUiController = (() => {
           "ol",
           { id: "zs-setup-steps" },
           domEl("li", null, "Open ", domEl("b", { text: "Settings" })),
-          domEl("li", null, "Run ", domEl("code", { text: "start.bat" })),
+          domEl("li", null, "Run ", domEl("code", { text: LAUNCHER })),
           domEl("li", null, "Press ", domEl("b", { text: "Start" }))
         ),
         domEl(
@@ -992,7 +1044,7 @@ const ZSUiController = (() => {
         const tools = activeTools().length || (server && server.tools) || 0;
         if (!A.bridge.connected) {
           toneClass = "warn"; warn = true;
-          msg = `<b>Active</b> · run start.bat`;
+          msg = `<b>Active</b> · run ${LAUNCHER}`;
         } else if (!bridgeOk) {
           toneClass = "warn"; warn = true;
           msg = `<b>Active</b> · ${getTargetName()} offline`;
@@ -1024,7 +1076,7 @@ const ZSUiController = (() => {
           // without this check the bridge dropping fell through to the
           // stale "N tools" text below, reading as if nothing was wrong.
           toneClass = "warn"; warn = true;
-          msg = `<b>Active</b> · run start.bat`;
+          msg = `<b>Active</b> · run ${LAUNCHER}`;
         } else if ((placeDown || appDown || studioDown) && addonOk) {
           // DEGRADED session by CHOICE: the user started the agent with Roblox
           // down but other MCP server(s) alive (the "Start agent (Roblox
@@ -1064,7 +1116,7 @@ const ZSUiController = (() => {
             (!bridgeOk || (getSelectedTargetId() === "vscode" && !workspaceReady))) {
           toneClass = "warn"; warn = true;
           msg = !A.bridge.connected
-            ? `Run <b>start.bat</b>`
+            ? `Run <b>${LAUNCHER}</b>`
             : getSelectedTargetId() === "vscode" && (bridgeOk || vscodeWorkspaceMissing)
               ? workspaceProbePending
                 ? `Checking <b>VS Code workspace</b>…`
@@ -1081,7 +1133,7 @@ const ZSUiController = (() => {
           // unavailable until Studio is back. Button enabled, but visibly warned.
           toneClass = "warn"; warn = true;
           msg = !A.bridge.connected
-            ? `Run <b>start.bat</b>`
+            ? `Run <b>${LAUNCHER}</b>`
             : studioProcUp
               ? `<b>Studio not connected</b>`
               : `<b>Studio offline</b>`;
@@ -1089,7 +1141,7 @@ const ZSUiController = (() => {
         } else {
           toneClass = "warn"; warn = true;
           msg = !A.bridge.connected
-            ? `Run <b>start.bat</b>`
+            ? `Run <b>${LAUNCHER}</b>`
             : placeDown
               ? `Open a <b>place</b> in Studio`
               : (appDown || studioDown) && studioProcUp
@@ -1272,7 +1324,7 @@ const ZSUiController = (() => {
       // worker to dial back in, so don't tell the user to start the bridge.
       if (!s.connected) txt = s.rotatingToken
         ? "Bridge token rotated - reconnecting"
-        : "Bridge offline, run start.bat";
+        : `Bridge offline, run ${LAUNCHER}`;
       else if (!mcpOk) txt = "Bridge OK, open Roblox Studio";
       else if (noPlace) txt = "Roblox Studio is open but no place is loaded - open a place";
       else if (noApp) txt = procUp
@@ -1342,7 +1394,7 @@ const ZSUiController = (() => {
       b.className = "zs-banner limit";
       b.replaceChildren(
         domEl("div", { className: "zs-banner-t", text: "⚠ snapgentV3 disconnected" }),
-        domEl("div", { className: "zs-banner-m", text: "Bridge stopped. Run start.bat and keep the selected target app open." }),
+        domEl("div", { className: "zs-banner-m", text: `Bridge stopped. Run ${LAUNCHER} and keep the selected target app open.` }),
         domEl("div", { className: "zs-banner-acts" }, domEl("button", { className: "zs-banner-x", text: "Close" }))
       );
       b.querySelector(".zs-banner-x").addEventListener("click", () => { b.remove(); if (bridgeBannerEl === b) bridgeBannerEl = null; });
@@ -1590,6 +1642,11 @@ const ZSUiController = (() => {
         bar.style.display = "none";
         clearAnchorPad();
         if (menuEl) menuEl.hidden = true;
+        // The halo was positioned in the block above, before this check.
+        // With a drawer open the composer sits under the sidebar, so leaving
+        // the ring visible paints it across the sidebar (measured on Gemini).
+        const glowEl = root && root.querySelector("#zs-composer-glow");
+        if (glowEl) glowEl.style.display = "none";
         return;
       }
 
@@ -2078,9 +2135,11 @@ const ZSUiController = (() => {
       if (typeof cancelAnimationFrame === "function") {
         if (barRaf) cancelAnimationFrame(barRaf);
         if (coverRaf) cancelAnimationFrame(coverRaf);
+        if (targetRaf) cancelAnimationFrame(targetRaf);
       }
       barRaf = null;
       coverRaf = null;
+      targetRaf = null;
       if (root && typeof root.remove === "function") root.remove();
       try { document.documentElement.classList.remove(`zs-site-${P.id}`); } catch {}
     }

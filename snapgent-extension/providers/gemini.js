@@ -153,11 +153,24 @@ const ZSProvider = (() => {
 
   // The composer box the Start gate hides as one unit.
   const composerFrame = () => document.querySelector(S.inputArea);
+  // An open side drawer overlays the composer. Our toolbar + decorative halo
+  // are injected into the composer column and would otherwise paint across the
+  // sidebar (measured live: halo x=16 over a 320px drawer). Treat it as a
+  // blocking overlay so the core hides the band until the drawer closes.
+  const overlayBlocking = () => {
+    const backdrop = document.querySelector(".mat-drawer-shown");
+    if (backdrop && backdrop.classList && backdrop.classList.contains("mat-drawer-backdrop") &&
+        backdrop.getClientRects && backdrop.getClientRects().length &&
+        getComputedStyle(backdrop).visibility !== "hidden") return true;
+    const inner = document.querySelector(".mat-drawer-inner-container");
+    return !!(inner && inner.getClientRects && inner.getClientRects().length);
+  };
 
   // Where the core mounts its in-flow status bar. The <input-area-v2> composer
-  // sits inside a flex-COLUMN <fieldset.input-area-container>, so inserting the
-  // bar right before the composer makes it span the full input width and push
-  // the composer down (validated live). Returns {parent, before}.
+  // sits inside a flex-COLUMN input-area-container (Gemini has shipped both a
+  // <fieldset> and a <div> for it), so inserting the bar right before the
+  // composer makes it span the full input width and push it down. Match by the
+  // stable child selector, not by the wrapper tag. Returns {parent, before}.
   function barMount() {
     const ia = composerFrame();
     if (!ia) return null;
@@ -986,7 +999,7 @@ const ZSProvider = (() => {
     assistantCount, userCount, lastAssistant, readAssistant,
     streamLen, snapshot,
     // composer / state
-    getEditor, editorText, chatIsEmpty, isFreshChat, composerFrame, barMount,
+    getEditor, editorText, chatIsEmpty, isFreshChat, composerFrame, barMount, overlayBlocking,
     setInputLock, typeAndSend, stopGeneration,
     isGenerating, isBusyNow, isHardGenerating,
     enforceComposer, ensureComposerReady,
