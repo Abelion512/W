@@ -421,10 +421,19 @@ function testSwitchMenu() {
 
 // ── 5. Accessibility + touch target size ───────────────────────────────────
 function cssRules(css) {
-  // Linear split instead of a backtracking regex: this harness parses the
+  // Linear scan instead of a backtracking regex: this harness parses the
   // local overlay.css only, but the old regex was super-linear on long bodies.
+  // Strip comments first so selectors/token names compare cleanly.
+  let clean = "";
+  for (let i = 0; i < css.length;) {
+    const open = css.indexOf("/*", i);
+    if (open === -1) { clean += css.slice(i); break; }
+    clean += css.slice(i, open);
+    const close = css.indexOf("*/", open + 2);
+    i = close === -1 ? css.length : close + 2;
+  }
   const out = [];
-  for (const chunk of css.split("}")) {
+  for (const chunk of clean.split("}")) {
     const open = chunk.indexOf("{");
     if (open === -1) continue;
     const sel = chunk.slice(0, open).trim();
@@ -433,10 +442,18 @@ function cssRules(css) {
   return out;
 }
 function pxOf(decl, tokens) {
-  const vm1 = decl.match(/var\((--[\w-]+)\)/);
-  if (vm1 && tokens[vm1[1]]) decl = tokens[vm1[1]];
-  const pm = decl.match(/(\d+(?:\.\d+)?)px/);
-  return pm ? Number(pm[1]) : Number.NaN;
+  let value = decl;
+  const varOpen = decl.indexOf("var(");
+  if (varOpen !== -1) {
+    const varClose = decl.indexOf(")", varOpen);
+    const varName = decl.slice(varOpen + 4, varClose).trim();
+    if (tokens[varName]) value = tokens[varName];
+  }
+  const pxAt = value.indexOf("px");
+  if (pxAt === -1) return Number.NaN;
+  const numText = value.slice(0, pxAt).trim().split(/\s+/).pop();
+  const num = Number(numText);
+  return Number.isFinite(num) ? num : Number.NaN;
 }
 function testAccessibilityAndTouch() {
   const ui = makeUi({ selectedId: "roblox" });
@@ -459,14 +476,18 @@ function testAccessibilityAndTouch() {
   const rules = cssRules(css);
   const tokens = {};
   for (const r of rules) {
-    let m; const tre = /(--[\w-]+):\s*([^;]+);/g;
-    while ((m = tre.exec(r.body))) tokens[m[1]] = m[2].trim();
+    for (const decl of r.body.split(";")) {
+      const colon = decl.indexOf(":");
+      if (colon === -1) continue;
+      const name = decl.slice(0, colon).trim();
+      if (name.startsWith("--")) tokens[name] = decl.slice(colon + 1).trim();
+    }
   }
   const actionRule = rules.find((r) => r.sel.split(",").map((s) => s.trim()).includes("#zs-action"));
-  const sizeDecl = actionRule && actionRule.body.match(/(?:min-)?height:\s*([^;]+);/);
-  const sizePx = sizeDecl ? pxOf(sizeDecl[1], tokens) : Number.NaN;
+  const sizeDecl = actionRule ? actionRule.body.split(";").map((s) => s.trim()).find((s) => s.startsWith("height:") || s.startsWith("min-height:")) : undefined;
+  const sizePx = sizeDecl ? pxOf(sizeDecl, tokens) : Number.NaN;
   check("T5c CSS gives #zs-action a >=24px touch target (via --zs-control-h)",
-    sizePx >= 24, { sizeDecl: sizeDecl && sizeDecl[1], tokens: { h: tokens["--zs-control-h"] }, sizePx });
+    sizePx >= 24, { sizeDecl, tokens: { h: tokens["--zs-control-h"] }, sizePx });
 
   // Live Gemini sets pointer-events:none on .input-area-container. The bar is
   // injected INSIDE that container, so it must opt back in or Start is visible
