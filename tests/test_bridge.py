@@ -52,6 +52,18 @@ class WebSearchPiiGuardTests(unittest.TestCase):
             bridge.web_search_pii_violations(prompt),
         )
 
+    def test_unclosed_fence_swallows_rest_of_prompt(self):
+        # Kilo PR46: an unclosed opening fence (truncated paste) must treat
+        # the rest as code, so intent inside it cannot trigger/evade the guard.
+        prompt = "Review this:\n```python\nsearch the web jane.doe@example.com"
+        self.assertEqual(bridge.web_search_pii_violations(prompt), [])
+
+    def test_fence_removal_does_not_join_words(self):
+        # Kilo PR46: replacing a fence with a space joined 'web' + 'search'
+        # into a fake intent. Separator must not be a word char or space.
+        prompt = "web```code```search jane.doe@example.com"
+        self.assertEqual(bridge.web_search_pii_violations(prompt), [])
+
     def test_metadata_flag_forces_guard(self):
         violations = bridge.web_search_pii_violations(
             "Look up this account: sk-abcdefghijklmnopqrst", {"webSearch": True}
@@ -446,6 +458,32 @@ class BridgeAuthTests(unittest.IsolatedAsyncioTestCase):
             if os.name == "posix":
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertEqual([entry.name for entry in Path(temp_dir).iterdir()], ["bridge_token"])
+
+    @unittest.skipIf(bridge.websockets is None, "websockets package is not installed")
+    async def test_pairing_cooldown_is_one_shot_not_permanent_lockout(self):
+        # Kilo PR47: after a cooldown expires the failure counter must reset,
+        # so one later bad token does not instantly re-arm a lockout forever.
+        manager = bridge.Bridge("secret-token")
+        async with bridge.websockets.serve(manager.handle_client, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            base = f"ws://127.0.0.1:{port}"
+
+            async def bad_token_close_code():
+                async with bridge.websockets.connect(base + "/?token=wrong") as client:
+                    try:
+                        await client.recv()
+                    except bridge.websockets.exceptions.ConnectionClosed as error:
+                        return _close_code(error)
+                return None
+
+            for _ in range(20):
+                self.assertEqual(await bad_token_close_code(), 1008)
+            # Cooldown is armed now; force it to expire, then a single bad token
+            # must be a plain failure, not a fresh cooldown.
+            manager._auth_cooldown_until = 0.0
+            self.assertEqual(await bad_token_close_code(), 1008)
+            self.assertEqual(manager._auth_failures, 1)
+            self.assertFalse(manager._auth_cooldown_until > 0)
 
     @unittest.skipIf(bridge.websockets is None, "websockets package is not installed")
     async def test_forged_extension_origin_is_rejected_at_handshake(self):

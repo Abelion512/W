@@ -56,7 +56,7 @@ global.window = { location: { pathname: "/app/t" }, getSelection: () => ({}) };
 global.location = global.window.location;
 global.getComputedStyle = () => ({});
 const P = new Function(fs.readFileSync(__dirname + "/../providers/base.js", "utf8") + "\n" + fs.readFileSync(__dirname + "/../providers/gemini.js", "utf8") + "; return ZSProvider;")(); // NOSONAR test only: own local provider files read from disk, no external input
-const ok = (m, c) => { console.log((c ? "PASS" : "FAIL") + "  " + m); if (!c) process.exitCode = 1; };
+const ok = (m, c, detail) => { console.log((c ? "PASS" : "FAIL") + "  " + m, c ? "" : (detail ?? "")); if (!c) process.exitCode = 1; };
 const mkIn = (ic, fn) => { const b = el("button", { click: fn }, [el("mat-icon", { attrs: { fonticon: ic } })]); return { box: el("input-area-v2", {}, [el("div", { class: "ql-editor", attrs: { contenteditable: "true" } }), b]), b }; };
 ok("WEDGE_MS === 30000", P.__test.WEDGE_MS === 30000);
 // A visible side drawer covers the composer; our band and halo must not paint
@@ -358,7 +358,6 @@ try {
           attrs: { role: "menuitemradio", "aria-checked": "false" },
           click: () => {
             // Simulate menu staying open after radio selection until Escape is dispatched on gem-menu-item
-            b.textContent; // no-op
             medItem.parent.querySelector("button");
           },
         }, ["Medium Balanced depth"]);
@@ -461,4 +460,4 @@ try {
   } finally {
     global.document.dispatchEvent = prevDispatch;
   }
-})();
+})().catch((e) => { console.error(e); process.exitCode = 1; });

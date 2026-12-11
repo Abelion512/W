@@ -123,12 +123,12 @@ async def snapshot(ws, mid, scheme):
 async def run():
     port = free_port()
     profile = tempfile.mkdtemp(prefix="zs-ui-e2e-")
-    proc = subprocess.Popen([
+    proc = await asyncio.create_subprocess_exec(
         "google-chrome", "--headless=new", "--no-first-run", "--no-default-browser-check",
         "--disable-gpu", "--disable-dev-shm-usage", "--no-sandbox",
         f"--remote-debugging-port={port}", "--remote-allow-origins=*",
         f"--user-data-dir={profile}", "about:blank",
-    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
     try:
         for _ in range(80):
             version = http_json(port, "/json/version")
@@ -177,9 +177,10 @@ async def run():
     finally:
         proc.terminate()
         try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
+            await asyncio.wait_for(proc.wait(), timeout=5)
+        except asyncio.TimeoutError:
             proc.kill()
+            await proc.wait()
         shutil.rmtree(profile, ignore_errors=True)
 
     failed = results.count(False)

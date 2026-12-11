@@ -1081,7 +1081,7 @@ if (typeof chrome !== "undefined" && chrome.tabs) {
     chrome.tabs.onActivated.addListener(() => {
       // Cheap, stale-guarded refresh after a tab switch. connect() is guarded
       // against overlapping dials and stays parked on a 1008 refusal.
-      refreshBridgeStatus();
+      refreshBridgeStatus().catch(() => {});
       if (!connected && !authRequired) connect().catch(() => {});
     });
   }

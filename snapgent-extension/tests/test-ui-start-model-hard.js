@@ -421,12 +421,14 @@ function testSwitchMenu() {
 
 // ── 5. Accessibility + touch target size ───────────────────────────────────
 function cssRules(css) {
+  // Linear split instead of a backtracking regex: this harness parses the
+  // local overlay.css only, but the old regex was super-linear on long bodies.
   const out = [];
-  const re = /([^{}]+)\{([^{}]*)\}/g;
-  let m;
-  while ((m = re.exec(css))) {
-    const sel = m[1].trim();
-    if (!sel.startsWith("@")) out.push({ sel, body: m[2] });
+  for (const chunk of css.split("}")) {
+    const open = chunk.indexOf("{");
+    if (open === -1) continue;
+    const sel = chunk.slice(0, open).trim();
+    if (sel && !sel.startsWith("@")) out.push({ sel, body: chunk.slice(open + 1) });
   }
   return out;
 }
@@ -434,7 +436,7 @@ function pxOf(decl, tokens) {
   const vm1 = decl.match(/var\((--[\w-]+)\)/);
   if (vm1 && tokens[vm1[1]]) decl = tokens[vm1[1]];
   const pm = decl.match(/(\d+(?:\.\d+)?)px/);
-  return pm ? Number(pm[1]) : NaN;
+  return pm ? Number(pm[1]) : Number.NaN;
 }
 function testAccessibilityAndTouch() {
   const ui = makeUi({ selectedId: "roblox" });
@@ -462,7 +464,7 @@ function testAccessibilityAndTouch() {
   }
   const actionRule = rules.find((r) => r.sel.split(",").map((s) => s.trim()).includes("#zs-action"));
   const sizeDecl = actionRule && actionRule.body.match(/(?:min-)?height:\s*([^;]+);/);
-  const sizePx = sizeDecl ? pxOf(sizeDecl[1], tokens) : NaN;
+  const sizePx = sizeDecl ? pxOf(sizeDecl[1], tokens) : Number.NaN;
   check("T5c CSS gives #zs-action a >=24px touch target (via --zs-control-h)",
     sizePx >= 24, { sizeDecl: sizeDecl && sizeDecl[1], tokens: { h: tokens["--zs-control-h"] }, sizePx });
 

@@ -107,7 +107,7 @@ const api = new Function("chrome", "WebSocket", "importScripts",
 )(chrome, StubWebSocket, importScripts);
 
 const results = [];
-const ok = (name, cond) => { results.push(cond); console.log((cond ? "PASS" : "FAIL") + "  " + name); };
+const ok = (name, cond, detail) => { results.push(cond); console.log((cond ? "PASS" : "FAIL") + "  " + name, cond ? "" : (detail ?? "")); };
 const until = async (cond, ms = 1000) => {
   const t0 = Date.now();
   while (!cond()) {

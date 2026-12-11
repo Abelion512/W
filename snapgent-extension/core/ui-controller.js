@@ -2025,7 +2025,12 @@ const ZSUiController = (() => {
     function banner(kind, title, msg, opts) {
       const o = opts || {};
       const countdownMs = Math.max(0, Number(o.countdownMs) || 0);
-      root.querySelectorAll(`.zs-banner.${kind}`).forEach((old) => old.remove());
+      // Only countdown banners replace older same-kind banners. A manual
+      // banner (e.g. bridge-disconnected, same `limit` kind) must not be
+      // silently destroyed by a later countdown banner.
+      if (countdownMs > 0) {
+        root.querySelectorAll(`.zs-banner.${kind}`).forEach((old) => old.remove());
+      }
       const b = document.createElement("div");
       b.className = `zs-banner ${kind}`;
       const body = domEl("div", { className: "zs-banner-m", text: msg });

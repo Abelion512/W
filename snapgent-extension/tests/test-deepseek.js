@@ -199,4 +199,4 @@ const mkToggle = (label, on) => el("div", {
     const ra = P.readAssistant();
     ok("readAssistant splits reply and thinking", ra.reply.includes("read_file") && ra.thinking.includes("rm"), ra && { reply: ra.reply, thinking: ra.thinking });
   }
-})();
+})().catch((e) => { console.error(e); process.exitCode = 1; });

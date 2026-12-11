@@ -14,8 +14,8 @@
 // so the behaviour is pinned to the code that ships rather than a copy of it.
 const fs = require("fs");
 
-const ok = (name, cond) => {
-  console.log((cond ? "PASS" : "FAIL") + "  " + name);
+const ok = (name, cond, detail) => {
+  console.log((cond ? "PASS" : "FAIL") + "  " + name, cond ? "" : (detail ?? ""));
   if (!cond) process.exitCode = 1;
 };
 

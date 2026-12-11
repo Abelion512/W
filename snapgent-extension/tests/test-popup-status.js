@@ -29,8 +29,8 @@ const popupSrc = fs.readFileSync(__dirname + "/../popup.js", "utf8");
 // (same pattern as test-parser.js/test-chatgpt.js), never user input.
 const { render, shouldUnpark } = new Function(popupSrc + "; return { render, shouldUnpark };")();
 
-const ok = (name, cond) => {
-  console.log((cond ? "PASS" : "FAIL") + "  " + name);
+const ok = (name, cond, detail) => {
+  console.log((cond ? "PASS" : "FAIL") + "  " + name, cond ? "" : (detail ?? ""));
   if (!cond) process.exitCode = 1;
 };
 
@@ -110,7 +110,7 @@ const standaloneSandbox = {
 };
 let standaloneThrew = null;
 try {
-  vm.runInNewContext(popupSrc, standaloneSandbox, { filename: "popup.js" });
+  vm.runInNewContext(popupSrc, standaloneSandbox, { filename: "popup.js" }); // NOSONAR test only: popup.js read from local disk, no external input
 } catch (err) {
   standaloneThrew = err;
 }

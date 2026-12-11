@@ -556,4 +556,4 @@ ok("promptExtra steers Ptero models away from built-in tools or GitHub connector
       { gen: P.isGenerating(), reply: P.readAssistant().reply });
     sendBtn.classList.remove("is-stop");
   }
-})();
+})().catch((e) => { console.error(e); process.exitCode = 1; });

@@ -711,10 +711,12 @@ function check(name, cond, detail) {
   check("inputCover locks and unlocks editor height around Agent is working cover", lockedOk && unlockedOk, { lockedOk, unlockedOk, mockStyles });
 
   let limitExpired = false;
+  const manualBanner = uiCtrl.banner("limit", "Bridge disconnected", "manual limit banner");
   const countdownBanner = uiCtrl.banner("limit", "Rate limited", "in 1 s", {
     countdownMs: 100,
     onExpire: () => { limitExpired = true; },
   });
+  check("countdown banner does not destroy manual limit banner", manualBanner !== countdownBanner && !!manualBanner && !!countdownBanner, { manual: manualBanner && manualBanner.className, countdown: countdownBanner && countdownBanner.className });
   await new Promise((resolve) => setTimeout(resolve, 400));
   const countdownText = (countdownBanner.children[1] && countdownBanner.children[1].textContent) || "";
   check("limit banner updates countdown live and auto-expires",

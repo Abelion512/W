@@ -231,7 +231,7 @@ async def bridge_session(stop, token, pending, next_id):
             tasks = [asyncio.create_task(reader()), asyncio.create_task(writer())]
             await asyncio.gather(*tasks)
         except asyncio.CancelledError:
-            break
+            raise
         except Exception as error:
             R["bridge"]["disconnects"] += 1
             log(f"bridge WS dropped: {type(error).__name__}: {str(error)[:100]}")

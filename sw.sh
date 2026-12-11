@@ -15,21 +15,21 @@ SCRIPT_DIR="$(cd -- "$(dirname "$0")" && pwd)"
 ZS_TERMINAL_WORKDIR="${PWD}"
 arg="${1:-}"
 
-if [ -z "$arg" ]; then
+if [[ -z "$arg" ]]; then
     echo "Usage: bash sw.sh <project name or path>"
     exit 1
 fi
 
-if [ -d "$arg" ]; then
+if [[ -d "$arg" ]]; then
     root="$arg"
 else
     BASES=("${ZS_PROJECTS_ROOT:-}" "$SCRIPT_DIR/.." "$ZS_TERMINAL_WORKDIR")
     found=""
     for base in "${BASES[@]}"; do
-        [ -z "$base" ] && continue
-        if [ -d "$base/$arg" ]; then found="$base/$arg"; break; fi
+        [[ -z "$base" ]] && continue
+        if [[ -d "$base/$arg" ]]; then found="$base/$arg"; break; fi
     done
-    if [ -z "$found" ]; then
+    if [[ -z "$found" ]]; then
         echo "  ERROR: project not found: $arg"
         echo "  Looked in: ${BASES[*]}"
         exit 1
@@ -47,7 +47,7 @@ echo "  Switching workspace root to: $root"
 # Prefer the local environment the launcher creates when the system Python
 # cannot install websockets; otherwise fall back to the system interpreter.
 PY=""
-if [ -x "$SCRIPT_DIR/.venv-snapgent/bin/python" ]; then
+if [[ -x "$SCRIPT_DIR/.venv-snapgent/bin/python" ]]; then
     PY="$SCRIPT_DIR/.venv-snapgent/bin/python"
 elif command -v python3 >/dev/null 2>&1; then
     PY="python3"
