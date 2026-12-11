@@ -450,12 +450,16 @@ _PII_PATTERNS = {
 # literal blocked an audit prompt that asked for no web search at all. Intent is
 # therefore read from the prose only; the PII scan still covers the whole prompt
 # so a fenced email beside a real "search the web" request is still blocked.
-_FENCED_CODE_BLOCK = re.compile(r"```.*?```", re.DOTALL)
+# Closed blocks and an unclosed tail fence (truncated paste: everything after
+# the opening fence is code to end of input). The separator is a punctuation
+# char, not whitespace, so words either side of a fence can never join into
+# an intent phrase (the intent regex treats any whitespace as a word join).
+_FENCED_CODE_BLOCK = re.compile(r"```.*?```(?:\n)?|```.*", re.DOTALL)
 
 
 def _prose(text: str) -> str:
     """Return `text` with fenced code blocks removed."""
-    return _FENCED_CODE_BLOCK.sub(" ", text)
+    return _FENCED_CODE_BLOCK.sub(";", text)
 
 
 def web_search_pii_violations(prompt: str, metadata: Optional[Dict[str, Any]] = None) -> List[str]:

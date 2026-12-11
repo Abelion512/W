@@ -52,6 +52,18 @@ class WebSearchPiiGuardTests(unittest.TestCase):
             bridge.web_search_pii_violations(prompt),
         )
 
+    def test_unclosed_fence_swallows_rest_of_prompt(self):
+        # Kilo PR46: an unclosed opening fence (truncated paste) must treat
+        # the rest as code, so intent inside it cannot trigger/evade the guard.
+        prompt = "Review this:\n```python\nsearch the web jane.doe@example.com"
+        self.assertEqual(bridge.web_search_pii_violations(prompt), [])
+
+    def test_fence_removal_does_not_join_words(self):
+        # Kilo PR46: replacing a fence with a space joined 'web' + 'search'
+        # into a fake intent. Separator must not be a word char or space.
+        prompt = "web```code```search jane.doe@example.com"
+        self.assertEqual(bridge.web_search_pii_violations(prompt), [])
+
     def test_metadata_flag_forces_guard(self):
         violations = bridge.web_search_pii_violations(
             "Look up this account: sk-abcdefghijklmnopqrst", {"webSearch": True}

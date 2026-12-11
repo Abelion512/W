@@ -38,7 +38,7 @@ robustness; **Low** = docs/observability.
 ### 1. PII web-search guard false-positives on pasted source code — HIGH (chosen fix)
 
 Evidence: `bridge.py:429-434` (`_WEB_SEARCH_INTENT`), `bridge.py:435-444`
-(`_PII_PATTERNS["private file path"]`), `bridge.py:447-459`
+(`_PII_PATTERNS["private file path"]`), `bridge.py:465-477`
 (`web_search_pii_violations`).
 
 Mechanism: the guard scans the **whole** prompt. A long audit/review prompt that
@@ -145,9 +145,9 @@ the current tree:
 
 | Gemini claim | Verdict | Current evidence |
 |---|---|---|
-| #3 `tasks/cancel` does not stop the browser tab | **Wrong** | `bridge.py:794-807` `cancel_task` sends `{"type":"cancel_prompt"}` to the owner socket and resolves the pending future; `a2a_server.py:352-354` invokes it through `on_cancel`. |
-| #4 no partial streaming is implemented | **Wrong** | `a2a_server.py:615-625` `emit_chunk` + `bridge.py:1141-1147` forward `prompt_chunk` to the SSE sink; `docs/audit-followup-2026-11-22.md:25` is stale. |
-| #5 `disconnect_grace = 0.0` | **Incomplete** | `build_a2a_server` raises it to 15 s at `bridge.py:1444-1449`; `_adopt_orphaned_prompts` (`bridge.py:783-792`) re-binds orphaned prompts when the extension reconnects. |
+| #3 `tasks/cancel` does not stop the browser tab | **Wrong** | `bridge.py:812-825` `cancel_task` sends `{"type":"cancel_prompt"}` to the owner socket and resolves the pending future; `a2a_server.py:352-354` invokes it through `on_cancel`. |
+| #4 no partial streaming is implemented | **Wrong** | `a2a_server.py:615-625` `emit_chunk` + `bridge.py:1159-1165` forward `prompt_chunk` to the SSE sink; `docs/audit-followup-2026-11-22.md:25` is stale. |
+| #5 `disconnect_grace = 0.0` | **Incomplete** | `build_a2a_server` raises it to 15 s at `bridge.py:1462-1467`; `_adopt_orphaned_prompts` (`bridge.py:801-810`) re-binds orphaned prompts when the extension reconnects. |
 
 ## Chosen fix
 

@@ -188,7 +188,7 @@ def check_sse_and_streaming():
         row("SSE SendStreamingMessage", False, {"error": str(error)[:120]})
         row("partial streaming artifactUpdate (append/lastChunk)", False, {"error": str(error)[:120]})
         return
-    kinds = [list(event.keys())[0] for event in events]
+    kinds = [next(iter(event)) for event in events]
     terminal = [e for e in events if "statusUpdate" in e]
     final_state = (terminal[-1]["statusUpdate"]["status"]["state"] if terminal else None)
     sse_ok = content_type == "text/event-stream" and "task" in kinds and final_state == "TASK_STATE_COMPLETED"
@@ -245,7 +245,8 @@ async def check_progress_and_cancel():
     task_id = (payload.get("result") or {}).get("id")
     _, first = http("GetTask", {"id": task_id})
     elapsed_first = (((first.get("result") or {}).get("status") or {}).get("progress") or {}).get("elapsedSeconds")
-    time.sleep(2.0)
+    # synchronous helper (blocking HTTP above); async sleep would race
+    time.sleep(2.0)  # NOSONAR sync helper: blocking HTTP calls above
     _, second = http("GetTask", {"id": task_id})
     progress_second = ((second.get("result") or {}).get("status") or {}).get("progress") or {}
     ok = elapsed_first is not None and "elapsedSeconds" in progress_second
