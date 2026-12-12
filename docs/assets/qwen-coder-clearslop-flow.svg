@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="220" viewBox="0 0 880 220" font-family="Inter,system-ui,sans-serif">
+  <rect width="880" height="220" rx="12" fill="#0f172a"/>
+  <text x="28" y="34" fill="#f8fafc" font-size="16" font-weight="700">Qwen Coder + Clearslop Wiring &amp; SonarCloud CPD Fix</text>
+  <rect x="28" y="58" width="180" height="120" rx="8" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="42" y="84" fill="#38bdf8" font-size="13" font-weight="700">1. manifest.json</text>
+  <text x="42" y="106" fill="#cbd5e1" font-size="11">host_permissions +</text>
+  <text x="42" y="122" fill="#cbd5e1" font-size="11">content_scripts:</text>
+  <text x="42" y="138" fill="#94a3b8" font-size="11">coder.qwen.ai/*</text>
+  <text x="42" y="158" fill="#94a3b8" font-size="11">+ gecko MV3 id</text>
+  <path d="M214 118 L244 118" stroke="#64748b" stroke-width="2" marker-end="url(#arr)"/>
+  <rect x="250" y="58" width="180" height="120" rx="8" fill="#1e293b" stroke="#a78bfa" stroke-width="1.5"/>
+  <text x="264" y="84" fill="#a78bfa" font-size="13" font-weight="700">2. background.js</text>
+  <text x="264" y="106" fill="#cbd5e1" font-size="11">PROVIDER_URLS +</text>
+  <text x="264" y="122" fill="#cbd5e1" font-size="11">PROVIDER_HOSTS.qwen</text>
+  <text x="264" y="142" fill="#94a3b8" font-size="11">routes coder.qwen.ai</text>
+  <path d="M436 118 L466 118" stroke="#64748b" stroke-width="2" marker-end="url(#arr)"/>
+  <rect x="472" y="58" width="180" height="120" rx="8" fill="#1e293b" stroke="#34d399" stroke-width="1.5"/>
+  <text x="486" y="84" fill="#34d399" font-size="13" font-weight="700">3. core/main.js</text>
+  <text x="486" y="106" fill="#cbd5e1" font-size="11">Provider launcher UI</text>
+  <text x="486" y="122" fill="#cbd5e1" font-size="11">adds Qwen Coder</text>
+  <text x="486" y="142" fill="#94a3b8" font-size="11">-> qwen-coder.js</text>
+  <path d="M658 118 L688 118" stroke="#64748b" stroke-width="2" marker-end="url(#arr)"/>
+  <rect x="694" y="58" width="158" height="120" rx="8" fill="#1e293b" stroke="#fbbf24" stroke-width="1.5"/>
+  <text x="708" y="84" fill="#fbbf24" font-size="13" font-weight="700">4. CI &amp; Ignore</text>
+  <text x="708" y="106" fill="#cbd5e1" font-size="11">.sonarcloud.properties</text>
+  <text x="708" y="122" fill="#94a3b8" font-size="11">cpd.exclusions skills</text>
+  <text x="708" y="142" fill="#cbd5e1" font-size="11">.gitignore</text>
+  <text x="708" y="158" fill="#94a3b8" font-size="11">!.snapgent/skills/</text>
+  <defs>
+    <marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+      <path d="M0,0 L0,6 L7,3 z" fill="#64748b"/>
+    </marker>
+  </defs>
+</svg>
