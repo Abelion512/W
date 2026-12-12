@@ -595,9 +595,8 @@ class Bridge:
         # prompt ids whose context is sandbox-only; tool calls from their owner
         # socket are rejected while they run.
         self._context_only_prompts: set = set()
-        # CLI relay state; only token-authenticated clients may drive it.
         self.terminal_extensions: set = set()
-        self.terminal_requests: Dict[str, Any] = {}
+        self.terminal_requests: Dict[str, Any] = {}  # relay_id -> (owner, ext)
 
     def _audit_fields_for_prompt(self, prompt_id: Optional[str]) -> Dict[str, Any]:
         if not isinstance(prompt_id, str) or not prompt_id:
@@ -1211,11 +1210,12 @@ class Bridge:
         """Drop every trace of a departing socket, even if its handler is cancelled."""
         self._client_token_auth.pop(websocket, None)
         if websocket in self.terminal_extensions:
-            for relay_id, owner in list(self.terminal_requests.items()):
-                await self._send_client(owner, {"type": "terminal_event", "request_id": relay_id, "event": "error", "data": "Browser extension disconnected."})
-                self.terminal_requests.pop(relay_id, None)
+            for relay_id, (owner, ext) in list(self.terminal_requests.items()):
+                if ext is websocket:
+                    await self._send_client(owner, {"type": "terminal_event", "request_id": relay_id, "event": "error", "data": "Browser extension disconnected."})
+                    self.terminal_requests.pop(relay_id, None)
         self.terminal_extensions.discard(websocket)
-        for key, owner in list(self.terminal_requests.items()):
+        for key, (owner, _ext) in list(self.terminal_requests.items()):
             if owner is websocket:
                 del self.terminal_requests[key]
         async with self._client_lock:
@@ -1404,16 +1404,16 @@ class Bridge:
                 await self._send_client(websocket, {"type": "error", "id": request_id, "error": "Prompt must contain 1-100000 characters."})
                 return True
             relay_id = uuid.uuid4().hex
-            self.terminal_requests[relay_id] = websocket
+            self.terminal_requests[relay_id] = (websocket, extensions[0])
             await self._send_client(extensions[0], {"type": kind, "request_id": relay_id, "tab_id": request.get("tab_id"), "text": request.get("text")})
             return True
         if kind == "terminal_event":
             if websocket not in self.terminal_extensions:
                 return True
             relay_id = request.get("request_id")
-            owner = self.terminal_requests.get(relay_id)
-            if owner:
-                await self._send_client(owner, {"type": "terminal_event", "id": request.get("id"), "event": request.get("event"), "request_id": relay_id, "data": request.get("data")})
+            entry = self.terminal_requests.get(relay_id)
+            if entry and entry[1] is websocket:
+                await self._send_client(entry[0], {"type": "terminal_event", "id": request.get("id"), "event": request.get("event"), "request_id": relay_id, "data": request.get("data")})
                 if request.get("event") in ("done", "error", "sessions"):
                     self.terminal_requests.pop(relay_id, None)
             return True

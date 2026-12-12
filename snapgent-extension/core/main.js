@@ -959,6 +959,7 @@
     let truncCount = 0;
     const MAX_TRUNC = 6;
     let finalText = "";
+    let hasFinalText = false;
     // Bounded retries for a turn the site leaves blank (most often right after a
     // tool result). One blank turn must not end the whole task with no answer.
     let emptyCount = 0;
@@ -1196,7 +1197,7 @@
           base = await submitAndGetBase(ZS.FEEDBACK.parseError(res.reason, failName));
           continue;
         }
-        if (res.kind === "text") { finalText = res.text || ""; terminalEmit("done", finalText); break; } // final answer
+        if (res.kind === "text") { finalText = res.text || ""; hasFinalText = true; terminalEmit("done", finalText); break; } // final answer
 
         if (res.kind === "tool") {
           const calls = res.calls;
@@ -1252,7 +1253,6 @@
             // never repaints it ✓ done once generation ends (the real cause of a
             // stopped call still going green a moment later).
             if (res.item) { res.item.dataset.zStopped = "1"; rememberHalted(res.item); }
-            terminalEmit("error", "Session stopped.");
             decorate.toolBox(res.item, call.tool, "err", "stopped", true, "", category);
             break;
           }
@@ -1356,7 +1356,7 @@
       P.setInputLock(false); // always unlock, even on error or stop
       diag("loop.end");
     }
-    if (terminalRequest && !finalText) terminalEmit("error", A.userStopped ? "Session stopped." : "Agent ended without a final text reply. Check the chat tab.");
+    if (terminalRequest && !hasFinalText) terminalEmit("error", A.userStopped ? "Session stopped." : "Agent ended without a final text reply. Check the chat tab.");
     terminalRequest = null;
     return finalText;
   }

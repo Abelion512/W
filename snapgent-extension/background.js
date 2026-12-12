@@ -1075,7 +1075,10 @@ async function handleTerminalRequest(msg) {
     terminalRequests.set(requestId, selected.id);
     let reply;
     for (let attempt = 0; attempt < 6; attempt++) {
-      reply = await chrome.tabs.sendMessage(selected.id, { type: "zs-terminal-prompt", requestId, text: msg.text });
+      reply = await Promise.race([
+        chrome.tabs.sendMessage(selected.id, { type: "zs-terminal-prompt", requestId, text: msg.text }),
+        new Promise((resolve) => setTimeout(() => resolve({ ok: false, kind: "transient", error: "Chat tab did not answer in time." }), 10000)),
+      ]);
       if (!reply || reply.ok || reply.kind !== "transient") break;
       await new Promise((resolve) => setTimeout(resolve, 300));
     }

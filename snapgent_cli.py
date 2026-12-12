@@ -189,12 +189,25 @@ class TerminalUI:
                 flush_paragraph()
                 push(self.paint("  " + "─" * min(width - 2, 60), "2"))
                 continue
-            bullet = re.match(r"^(\s*)([-*+]|\d+[.)])\s+(.+)$", source)
+            b_indent = len(source) - len(source.lstrip(" \t"))
+            b_rest = source[b_indent:]
+            b_marker = ""
+            b_digits = 0
+            while b_digits < len(b_rest) and b_rest[b_digits].isdigit():
+                b_digits += 1
+            if b_digits and b_digits < len(b_rest) and b_rest[b_digits] in ".)" and len(b_rest) > b_digits + 1 and b_rest[b_digits + 1] in " \t":
+                b_marker = b_rest[: b_digits + 1]
+                b_body_end = b_digits + 1
+            elif b_rest[:1] in ("-", "*", "+") and len(b_rest) > 1 and b_rest[1] in " \t":
+                b_marker, b_body_end = b_rest[0], 1
+            else:
+                b_body_end = 0
+            bullet = len(b_marker) > 0 and b_body_end < len(b_rest) - 1
             if bullet:
                 flush_paragraph()
-                indent = " " * min(len(bullet.group(1)), 6)
-                prefix = f"  {indent}{bullet.group(2)} "
-                push(textwrap.fill(self._plain_inline(bullet.group(3)), width=width,
+                indent = " " * min(b_indent, 6)
+                prefix = f"  {indent}{b_marker} "
+                push(textwrap.fill(self._plain_inline(b_rest[b_body_end:].strip()), width=width,
                                    initial_indent=prefix, subsequent_indent=" " * len(prefix),
                                    break_long_words=False, break_on_hyphens=False))
                 continue
