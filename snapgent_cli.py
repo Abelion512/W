@@ -151,14 +151,17 @@ class TerminalUI:
                     index += 1
                 push("")
                 continue
-            marker = re.match(r"^(`{3,}|~{3,})(.*)$", stripped)
-            if marker:
+            fence_run = 0
+            if len(stripped) >= 3 and stripped[0] in "`~" and stripped[1] == stripped[0] and stripped[2] == stripped[0]:
+                while fence_run < len(stripped) and stripped[fence_run] == stripped[0]:
+                    fence_run += 1
+            if fence_run:
                 flush_paragraph()
                 if fence is None:
-                    fence = marker.group(1)
-                    language = marker.group(2).strip()
+                    fence = stripped[:fence_run]
+                    language = stripped[fence_run:].strip()
                     push(self.paint(f"  ┌─ {language or 'code'} " + "─" * max(1, width - len(language or "code") - 7), "2"))
-                elif marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence):
+                elif fence_run and stripped[0] == fence[0] and fence_run >= len(fence):
                     push(self.paint("  └" + "─" * max(1, width - 3), "2"))
                     fence = None
                 else:
@@ -171,14 +174,18 @@ class TerminalUI:
                 flush_paragraph()
                 push("")
                 continue
-            heading = re.match(r"^#{1,6}\s+(.+)$", stripped)
-            if heading:
+            hashes = 0
+            while hashes < len(stripped) and stripped[hashes] == "#":
+                hashes += 1
+            heading_text = stripped[hashes:].strip() if 1 <= hashes <= 6 else ""
+            if heading_text:
                 flush_paragraph()
                 push("")
-                push("  " + self.paint(self._plain_inline(heading.group(1)), "1;36"))
+                push("  " + self.paint(self._plain_inline(heading_text), "1;36"))
                 push("")
                 continue
-            if re.fullmatch(r"(?:-{3,}|\*{3,}|_{3,})", stripped):
+            hr_char = stripped[0] if stripped else ""
+            if len(stripped) >= 3 and hr_char in "-*_" and stripped == hr_char * len(stripped):
                 flush_paragraph()
                 push(self.paint("  " + "─" * min(width - 2, 60), "2"))
                 continue

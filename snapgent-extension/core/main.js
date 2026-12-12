@@ -3056,7 +3056,7 @@
       }
       terminalRequest = msg.requestId;
       sendResponse({ ok: true });
-      (async () => {
+      void (async () => {
         try {
           A.userStopped = false;
           const base = await submitAndGetBase(msg.text, undefined, { requireSent: true });

@@ -714,7 +714,7 @@ function handleBridgeMessage(msg) {
   // would throw on those and break the socket's message handler.
   if (!msg || typeof msg !== "object" || Array.isArray(msg)) return;
   if (msg.type === "terminal_sessions" || msg.type === "terminal_prompt") {
-    handleTerminalRequest(msg);
+    void handleTerminalRequest(msg);
     return;
   }
   if ("studio" in msg && (typeof msg.studio === "boolean" || msg.studio === null)) {
