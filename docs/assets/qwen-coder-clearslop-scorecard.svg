@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="880" height="290" viewBox="0 0 880 290" font-family="Inter,system-ui,sans-serif">
   <rect width="880" height="290" rx="12" fill="#0f172a"/>
-  <text x="28" y="36" fill="#f8fafc" font-size="16" font-weight="700">PR #54 Reconcile Wiring &amp; Quality Gate Scorecard</text>
+  <text x="28" y="36" fill="#f8fafc" font-size="16" font-weight="700">PR #55 Reconcile Wiring &amp; Quality Gate Scorecard</text>
   <text x="28" y="56" fill="#94a3b8" font-size="11">Verified across Python manifest/sandbox, 18 Node stub-DOM suites, Clearslop 0.3.0, and SonarCloud CPD</text>
   <rect x="28" y="76" width="192" height="76" rx="8" fill="#1e293b" stroke="#22c55e" stroke-width="1.5"/>
   <text x="42" y="102" fill="#cbd5e1" font-size="11" font-weight="700">Manifest &amp; Sandbox</text>
@@ -18,7 +18,7 @@
   <text x="28" y="218" fill="#fca5a5" font-size="11">PR #54 (unexcluded)</text>
   <rect x="180" y="203" width="480" height="20" rx="4" fill="#ef4444"/>
   <text x="670" y="218" fill="#fca5a5" font-size="11" font-weight="700">16.05% FAIL</text>
-  <text x="28" y="254" fill="#86efac" font-size="11">Main / CPD excluded</text>
-  <rect x="180" y="239" width="33" height="20" rx="4" fill="#22c55e"/>
-  <text x="224" y="254" fill="#86efac" font-size="11" font-weight="700">1.10% PASS</text>
+  <text x="28" y="254" fill="#86efac" font-size="11">PR #55 (CPD scoped)</text>
+  <rect x="180" y="239" width="12" height="20" rx="4" fill="#22c55e"/>
+  <text x="202" y="254" fill="#86efac" font-size="11" font-weight="700">0.00% PASS</text>
 </svg>

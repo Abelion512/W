@@ -10,6 +10,7 @@ bridge_token
 # Per-task context-sandbox copies (context_sandbox.py)
 .snapgent/*
 !.snapgent/skills/
+!.snapgent/skills/**
 
 # Agent harness state: nested worktrees and local settings must never be
 # committed (a committed worktree would break git).
