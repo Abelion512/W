@@ -8,7 +8,9 @@ config.json
 # Local bridge auth token (normally ~/.snapgent/bridge_token)
 bridge_token
 # Per-task context-sandbox copies (context_sandbox.py)
-.snapgent/
+.snapgent/*
+!.snapgent/skills/
+!.snapgent/skills/**
 
 # Agent harness state: nested worktrees and local settings must never be
 # committed (a committed worktree would break git).
@@ -62,3 +64,6 @@ __pycache__/
 scripts/fork_test
 scripts/fork_test.c
 scripts/*.o
+
+# Saved session handoff files (may contain sensitive chat data)
+snapgent-extension/sessions/
