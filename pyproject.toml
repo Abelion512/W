@@ -1,7 +1,7 @@
 # Project tool configuration. Runtime stays stdlib-only (+ websockets);
 # this file carries test-runner config only, no build backend, so that
 # `import workspace_mcp` / `import bridge` keep working from the repo root.
-# See docs/code-standards.md for the conventions behind these settings.
+# Conventions are enforced by scripts/agent_text_check.py + tests/test_agent_text.py.
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

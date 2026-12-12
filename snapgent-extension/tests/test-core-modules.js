@@ -606,6 +606,28 @@ function check(name, cond, detail) {
       removeProperty: (k) => { delete mockStyles[k]; },
     },
   };
+  const walkAll = (n) => {
+    const out = [];
+    const walk = (x) => { out.push(x); (x.children || []).forEach(walk); };
+    walk(n);
+    return out;
+  };
+  const matchesSel = (n, sel) => {
+    if (!sel) return false;
+    if (sel.includes(",")) return sel.split(",").some((s) => matchesSel(n, s.trim()));
+    if (sel.startsWith(".") && sel.includes(".")) {
+      const parts = sel.split(".").filter(Boolean);
+      const classes = String(n.className || "").split(/\s+/);
+      return parts.every((p) => classes.includes(p));
+    }
+    if (sel.startsWith(".")) return String(n.className || "").split(/\s+/).includes(sel.slice(1));
+    if (sel.startsWith("#")) return n.id === sel.slice(1);
+    if (sel.includes(".")) {
+      const [tag, cls] = sel.split(".");
+      return String(n.tagName || "").toLowerCase() === tag.toLowerCase() && String(n.className || "").split(/\s+/).includes(cls);
+    }
+    return String(n.tagName || "").toLowerCase() === sel.toLowerCase();
+  };
   const mkEl = (tag) => {
     const cls = new Set();
     const attrs = {};
@@ -632,20 +654,9 @@ function check(name, cond, detail) {
       appendChild: (c) => { if (c) { c.parentElement = node; children.push(c); } return c; },
       replaceChildren: (...cs) => { children.length = 0; cs.forEach((c) => node.appendChild(c)); },
       insertBefore: (c) => node.appendChild(c),
-      remove: () => {},
-      querySelector: (sel) => {
-        if (sel.startsWith("#")) {
-          const id = sel.slice(1);
-          const walk = (n) => {
-            if (n.id === id) return n;
-            for (const ch of (n.children || [])) { const hit = walk(ch); if (hit) return hit; }
-            return null;
-          };
-          return walk(node);
-        }
-        return null;
-      },
-      querySelectorAll: () => [],
+      remove: () => { const p = node.parentElement; if (p && p.children) { const i = p.children.indexOf(node); if (i >= 0) p.children.splice(i, 1); } node.isConnected = false; node.parentElement = null; },
+      querySelector: (sel) => walkAll(node).find((n) => matchesSel(n, sel)) || null,
+      querySelectorAll: (sel) => walkAll(node).filter((n) => matchesSel(n, sel)),
       getBoundingClientRect: () => ({ left: 100, top: 600, width: 500, height: 46, right: 600, bottom: 646 }),
       _styleMap: styleMap,
     };
@@ -717,6 +728,7 @@ function check(name, cond, detail) {
     onExpire: () => { limitExpired = true; },
   });
   check("countdown banner does not destroy manual limit banner", manualBanner !== countdownBanner && !!manualBanner && !!countdownBanner, { manual: manualBanner && manualBanner.className, countdown: countdownBanner && countdownBanner.className });
+  check("manual limit banner stays connected after countdown banner", manualBanner.isConnected === true, { isConnected: manualBanner.isConnected });
   await new Promise((resolve) => setTimeout(resolve, 400));
   const countdownText = (countdownBanner.children[1] && countdownBanner.children[1].textContent) || "";
   check("limit banner updates countdown live and auto-expires",
@@ -760,6 +772,13 @@ function check(name, cond, detail) {
     });
   });
   check("manifest loads all 4 extracted core modules before core/main.js", allLoadedBeforeMain, mainEntries.length);
+  // Last on purpose: staleExtensionAlert latches A.staleExtension=true, which
+  // changes renderBar for every later check.
+  uiCtrl.staleExtensionAlert();
+  const staleBanner = docEl.querySelector(".zs-banner.zs-stale");
+  check("stale-extension alert shows a banner", !!staleBanner);
+  const countdownLast = uiCtrl.banner("limit", "Rate limited", "retry soon", { countdownMs: 60000 });
+  check("countdown banner does not destroy bridge/stale banner", !!staleBanner && staleBanner.isConnected === true && staleBanner.parentElement !== null, { staleConnected: staleBanner && staleBanner.isConnected, countdown: countdownLast && countdownLast.className });
 
   // ── Site errors must never report A2A ok:true or miss fast scanError ───
   const errProvider = {

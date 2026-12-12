@@ -55,6 +55,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bubblewrap
           bwrap --version
+      - name: Agent-text checks (prose rules as code)
+        run: python3 scripts/agent_text_check.py
       - name: Python static check (unused imports/names)
         run: python -m pyflakes *.py tests/*.py e2e/*.py scripts/*.py
       - name: Python tests
@@ -84,6 +86,9 @@ jobs:
           node snapgent-extension/tests/test-deepseek.js
           node snapgent-extension/tests/test-ptero.js
           node snapgent-extension/tests/test-guard.js
+          node snapgent-extension/tests/test-runtime-stability.js
+          node snapgent-extension/tests/test-stability-hard.js
+          node snapgent-extension/tests/test-ui-start-model-hard.js
 
   e2e:
     runs-on: ubuntu-latest
