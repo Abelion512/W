@@ -10,6 +10,16 @@ const ZSUiController = (() => {
     "checked", "readOnly", "rows", "placeholder", "accept",
   ]);
   const CHEVRON_SHAPES = [["polyline", { points: "6 9 12 15 18 9" }]];
+  // The launcher shipped in this repo differs by OS. Never tell a Linux user
+  // to run a Windows batch file.
+  const LAUNCHER = (() => {
+    const hint = (typeof navigator !== "undefined" &&
+      (navigator.userAgentData && navigator.userAgentData.platform ||
+       navigator.platform || navigator.userAgent)) || "";
+    if (/Mac/i.test(hint)) return "MacOS_Start.command";
+    if (/Win/i.test(hint)) return "start.bat";
+    return "Linux_Start.sh";
+  })();
 
   function domEl(tag, attrs, ...children) {
     const node = document.createElement(tag);
@@ -30,6 +40,21 @@ const ZSUiController = (() => {
       node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
     }
     return node;
+  }
+
+  function appendFormattedState(container, msg) {
+    const raw = String(msg == null ? "" : msg);
+    const parts = raw.split(/(<b>[\s\S]*?<\/b>)/g);
+    for (const part of parts) {
+      if (!part) continue;
+      if (part.startsWith("<b>") && part.endsWith("</b>")) {
+        container.appendChild(domEl("strong", { text: part.slice(3, -4) }));
+      } else if (typeof document.createTextNode === "function") {
+        container.appendChild(document.createTextNode(part));
+      } else {
+        container.appendChild(domEl("span", { text: part }));
+      }
+    }
   }
 
   function svgEl(shapes, attrs = {}) {
@@ -86,7 +111,18 @@ const ZSUiController = (() => {
 
     let root, bar, stateEl, actionBtn, stopBtn, targetSelect, targetWrap, switchBtn, menuEl, unstableEl;
     let targetBtn, targetMenuEl;
-    let cover, coverRaf, barRaf;
+    let cover, coverRaf, barRaf, targetRaf, coverNow;
+    let themeObs = null, themeTimer = null, destroyed = false;
+    const disposers = [];
+    function track(target, type, fn, opts) {
+      if (!target || typeof target.addEventListener !== "function") return;
+      target.addEventListener(type, fn, opts);
+      disposers.push(() => {
+        if (target && typeof target.removeEventListener === "function") {
+          target.removeEventListener(type, fn, opts);
+        }
+      });
+    }
     let coverLockedH = 0, coverLockedEl = null, anchorLockedBh = 0;
     // placeBar runs every frame. Sampling computed styles and walking ancestors
     // on each frame is measurable work on a busy chat page, so cache the two
@@ -134,8 +170,8 @@ const ZSUiController = (() => {
         domEl("div", { id: "zs-composer-glow", "aria-hidden": "true" }),
         domEl(
           "div",
-          { id: "zs-bar" },
-          domEl("span", { id: "zs-state" }),
+          { id: "zs-bar", role: "toolbar", "aria-label": "Snapgent controls" },
+          domEl("span", { id: "zs-state", role: "status", "aria-live": "polite" }),
           domEl("button", { id: "zs-action" }),
           domEl("button", { id: "zs-stop", hidden: true, text: "■ Stop" }),
           domEl(
@@ -167,6 +203,9 @@ const ZSUiController = (() => {
       if (P.unstableWarning) {
         barNodes.push(domEl("button", { id: "zs-unstable", "aria-label": "Provider may be unstable", hidden: true, text: "⚠ unstable" }));
       }
+      // A re-injected controller must not leave a second bar behind.
+      const staleRoot = document.getElementById("zs-root");
+      if (staleRoot && staleRoot !== root && typeof staleRoot.remove === "function") staleRoot.remove();
       root.replaceChildren(...barNodes);
       document.documentElement.appendChild(root);
       bar = root.querySelector("#zs-bar");
@@ -198,23 +237,31 @@ const ZSUiController = (() => {
       // Custom MCP target dropdown (same look as the Switch AI menu). The hidden
       // <select> stays the data source so the existing change handler is reused.
       const targetTick = () => {
-        if (targetMenuEl.hidden) return;
+        targetRaf = null;
+        if (destroyed || targetMenuEl.hidden) return;
         positionTargetMenu();
-        requestAnimationFrame(targetTick);
+        targetRaf = requestAnimationFrame(targetTick);
       };
       targetBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (menuEl) menuEl.hidden = true;
+        if (menuEl) {
+          menuEl.hidden = true;
+          switchBtn.setAttribute("aria-expanded", "false");
+        }
         targetMenuEl.hidden = !targetMenuEl.hidden;
+        targetBtn.setAttribute("aria-expanded", String(!targetMenuEl.hidden));
         if (!targetMenuEl.hidden) {
           renderTargetMenu();
           positionTargetMenu();
-          requestAnimationFrame(targetTick);
+          if (targetRaf == null) targetRaf = requestAnimationFrame(targetTick);
         }
       });
-      document.addEventListener("click", (e) => {
+      track(document, "click", (e) => {
         if (targetMenuEl.hidden) return;
-        if (!targetMenuEl.contains(e.target) && !targetBtn.contains(e.target)) targetMenuEl.hidden = true;
+        if (!targetMenuEl.contains(e.target) && !targetBtn.contains(e.target)) {
+          targetMenuEl.hidden = true;
+          targetBtn.setAttribute("aria-expanded", "false");
+        }
       }, true);
       bar.classList.add(`zs-prov-${P.id}`); // lets CSS tune per-site (e.g. font)
       // Provider hook on <html> so overlay.css can tune site-specific CHIP layout
@@ -237,12 +284,18 @@ const ZSUiController = (() => {
       // section (last), the model button opens at the top with Switch AI.
       const toggleMenu = (toSupport) => {
         menuEl.hidden = !menuEl.hidden;
+        switchBtn.setAttribute("aria-expanded", String(!menuEl.hidden));
         if (!menuEl.hidden) {
           // Rebuild on every open, not just once at page load: the initial
           // buildMenu() call runs before the bridge status (server list/health)
           // has arrived, so the very first render always shows an empty/stale
           // target selector otherwise - nothing ever refreshed it after.
           buildMenu();
+          // Commit geometry now. The continuous placeBar loop normally does
+          // this on the next frame, but after an extension restart that loop
+          // may be stale and the menu would sit at its static position,
+          // off-screen and over the composer/sidebar (measured on Gemini).
+          if (bar) positionMenu(bar.getBoundingClientRect());
           // On a FRESH open, menuEl has no max-height yet - that's only applied by
           // placeBar()'s positioning pass, which runs on the next rAF tick (it's a
           // separate loop, not synchronous with this click). Without it the panel
@@ -256,33 +309,76 @@ const ZSUiController = (() => {
           });
         }
       };
-      switchBtn.addEventListener("click", (e) => { e.stopPropagation(); if (targetMenuEl) targetMenuEl.hidden = true; toggleMenu(false); });
+      switchBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (targetMenuEl) {
+          targetMenuEl.hidden = true;
+          targetBtn.setAttribute("aria-expanded", "false");
+        }
+        toggleMenu(false);
+      });
       openMenuFn = (toSupport) => { if (menuEl.hidden) toggleMenu(toSupport); };
-      document.addEventListener("click", (e) => {
+      track(document, "click", (e) => {
         if (menuEl.hidden) return;
-        if (!menuEl.contains(e.target) && !switchBtn.contains(e.target))
+        if (!menuEl.contains(e.target) && !switchBtn.contains(e.target)) {
           menuEl.hidden = true;
+          switchBtn.setAttribute("aria-expanded", "false");
+        }
       }, true);
+      // Escape is the expected dismiss key for both popups and returns focus
+      // to the trigger so keyboard users do not land back at the document.
+      track(document, "keydown", (e) => {
+        if (e.key !== "Escape" && e.key !== "Esc") return;
+        let closed = false;
+        if (!menuEl.hidden) {
+          menuEl.hidden = true;
+          switchBtn.setAttribute("aria-expanded", "false");
+          if (typeof switchBtn.focus === "function") switchBtn.focus();
+          closed = true;
+        }
+        if (!targetMenuEl.hidden) {
+          targetMenuEl.hidden = true;
+          targetBtn.setAttribute("aria-expanded", "false");
+          if (typeof targetBtn.focus === "function") targetBtn.focus();
+          closed = true;
+        }
+        if (closed && typeof e.preventDefault === "function") e.preventDefault();
+      });
 
       applyTheme();
       // Event-driven theme tracking (replaces 2s setInterval polling).
       if (typeof MutationObserver === "function") {
-        let themeTimer = null;
         const scheduleTheme = () => {
-          if (themeTimer) return;
-          themeTimer = setTimeout(() => { themeTimer = null; applyTheme(); }, 150);
+          if (themeTimer || destroyed) return;
+          themeTimer = setTimeout(() => { themeTimer = null; if (!destroyed) applyTheme(); }, 150);
         };
-        const themeObs = new MutationObserver(scheduleTheme);
+        themeObs = new MutationObserver(scheduleTheme);
         const attrOpts = { attributes: true, attributeFilter: ["class", "style", "data-theme", "data-color-scheme", "data-mode"] };
         try { themeObs.observe(document.documentElement, attrOpts); } catch {}
         if (document.body) { try { themeObs.observe(document.body, attrOpts); } catch {} }
       }
       try {
         const mq = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
-        if (mq && mq.addEventListener) mq.addEventListener("change", applyTheme);
+        if (mq && mq.addEventListener) {
+          mq.addEventListener("change", applyTheme);
+          disposers.push(() => {
+            if (typeof mq.removeEventListener === "function") mq.removeEventListener("change", applyTheme);
+          });
+        }
       } catch {}
       renderBar();
       placeBar(); // start the per-frame anchoring loop
+      // A background split tab gets no rAF, so a sidebar opening / pane resize
+      // leaves the fixed cover and inline bar at their old coordinates over the
+      // sidebar. These events still fire while hidden; re-place synchronously.
+      const refreshGeometry = () => {
+        placeBarNow();
+        if (cover && cover.dataset.on === "1" && coverNow) coverNow();
+      };
+      track(window, "resize", refreshGeometry);
+      track(document, "visibilitychange", () => {
+        if (!document.hidden) refreshGeometry();
+      });
     }
 
     // The primary button does different things depending on the current state
@@ -847,7 +943,7 @@ const ZSUiController = (() => {
           "ol",
           { id: "zs-setup-steps" },
           domEl("li", null, "Open ", domEl("b", { text: "Settings" })),
-          domEl("li", null, "Run ", domEl("code", { text: "start.bat" })),
+          domEl("li", null, "Run ", domEl("code", { text: LAUNCHER })),
           domEl("li", null, "Press ", domEl("b", { text: "Start" }))
         ),
         domEl(
@@ -948,7 +1044,7 @@ const ZSUiController = (() => {
         const tools = activeTools().length || (server && server.tools) || 0;
         if (!A.bridge.connected) {
           toneClass = "warn"; warn = true;
-          msg = `<b>Active</b> · run start.bat`;
+          msg = `<b>Active</b> · run ${LAUNCHER}`;
         } else if (!bridgeOk) {
           toneClass = "warn"; warn = true;
           msg = `<b>Active</b> · ${getTargetName()} offline`;
@@ -980,7 +1076,7 @@ const ZSUiController = (() => {
           // without this check the bridge dropping fell through to the
           // stale "N tools" text below, reading as if nothing was wrong.
           toneClass = "warn"; warn = true;
-          msg = `<b>Active</b> · run start.bat`;
+          msg = `<b>Active</b> · run ${LAUNCHER}`;
         } else if ((placeDown || appDown || studioDown) && addonOk) {
           // DEGRADED session by CHOICE: the user started the agent with Roblox
           // down but other MCP server(s) alive (the "Start agent (Roblox
@@ -1020,7 +1116,7 @@ const ZSUiController = (() => {
             (!bridgeOk || (getSelectedTargetId() === "vscode" && !workspaceReady))) {
           toneClass = "warn"; warn = true;
           msg = !A.bridge.connected
-            ? `Run <b>start.bat</b>`
+            ? `Run <b>${LAUNCHER}</b>`
             : getSelectedTargetId() === "vscode" && (bridgeOk || vscodeWorkspaceMissing)
               ? workspaceProbePending
                 ? `Checking <b>VS Code workspace</b>…`
@@ -1037,7 +1133,7 @@ const ZSUiController = (() => {
           // unavailable until Studio is back. Button enabled, but visibly warned.
           toneClass = "warn"; warn = true;
           msg = !A.bridge.connected
-            ? `Run <b>start.bat</b>`
+            ? `Run <b>${LAUNCHER}</b>`
             : studioProcUp
               ? `<b>Studio not connected</b>`
               : `<b>Studio offline</b>`;
@@ -1045,7 +1141,7 @@ const ZSUiController = (() => {
         } else {
           toneClass = "warn"; warn = true;
           msg = !A.bridge.connected
-            ? `Run <b>start.bat</b>`
+            ? `Run <b>${LAUNCHER}</b>`
             : placeDown
               ? `Open a <b>place</b> in Studio`
               : (appDown || studioDown) && studioProcUp
@@ -1095,7 +1191,8 @@ const ZSUiController = (() => {
       // layout, making the bar fall back to fixed positioning and overlap).
       bar.classList.remove("tone-standby", "tone-active", "tone-warn", "tone-noagent", "tone-starting");
       bar.classList.add(`tone-${toneClass}`);
-      const stateTxt = domEl("span", { className: "zs-state-txt", text: String(msg == null ? "" : msg) });
+      const stateTxt = domEl("span", { className: "zs-state-txt" });
+      appendFormattedState(stateTxt, msg);
       const stateNodes = showSpinner ? [domEl("span", { className: "zs-spin" }), stateTxt] : [stateTxt];
       stateEl.replaceChildren(...stateNodes);
       stateEl.classList.toggle("zs-state-warn", warn);
@@ -1227,7 +1324,7 @@ const ZSUiController = (() => {
       // worker to dial back in, so don't tell the user to start the bridge.
       if (!s.connected) txt = s.rotatingToken
         ? "Bridge token rotated - reconnecting"
-        : "Bridge offline, run start.bat";
+        : `Bridge offline, run ${LAUNCHER}`;
       else if (!mcpOk) txt = "Bridge OK, open Roblox Studio";
       else if (noPlace) txt = "Roblox Studio is open but no place is loaded - open a place";
       else if (noApp) txt = procUp
@@ -1297,7 +1394,7 @@ const ZSUiController = (() => {
       b.className = "zs-banner limit";
       b.replaceChildren(
         domEl("div", { className: "zs-banner-t", text: "⚠ snapgentV3 disconnected" }),
-        domEl("div", { className: "zs-banner-m", text: "Bridge stopped. Run start.bat and keep the selected target app open." }),
+        domEl("div", { className: "zs-banner-m", text: `Bridge stopped. Run ${LAUNCHER} and keep the selected target app open.` }),
         domEl("div", { className: "zs-banner-acts" }, domEl("button", { className: "zs-banner-x", text: "Close" }))
       );
       b.querySelector(".zs-banner-x").addEventListener("click", () => { b.remove(); if (bridgeBannerEl === b) bridgeBannerEl = null; });
@@ -1448,8 +1545,7 @@ const ZSUiController = (() => {
       u.style.top = Math.round(Math.max(4, br.top - uh - 5)) + "px";
     }
 
-    function placeBar() {
-      barRaf = requestAnimationFrame(placeBar);
+    function placeBarNow() {
       // Composer halo: a soft ring that follows the site's input box, so the
       // Snapgent band reads as attached to the composer on every provider.
       // Purely decorative and click-through; colour comes from the theme CSS.
@@ -1546,6 +1642,11 @@ const ZSUiController = (() => {
         bar.style.display = "none";
         clearAnchorPad();
         if (menuEl) menuEl.hidden = true;
+        // The halo was positioned in the block above, before this check.
+        // With a drawer open the composer sits under the sidebar, so leaving
+        // the ring visible paints it across the sidebar (measured on Gemini).
+        const glowEl = root && root.querySelector("#zs-composer-glow");
+        if (glowEl) glowEl.style.display = "none";
         return;
       }
 
@@ -1644,6 +1745,12 @@ const ZSUiController = (() => {
         const br = bar.getBoundingClientRect();
         positionMenu(br);
       }
+    }
+
+    function placeBar() {
+      if (destroyed) return;
+      placeBarNow();
+      barRaf = requestAnimationFrame(placeBar);
     }
 
     // Called by the core's sweep + after state changes: refresh the bar content.
@@ -1767,12 +1874,12 @@ const ZSUiController = (() => {
       }
       cover.dataset.on = "1"; // intent flag: keep the place() loop alive while set
       cover.style.display = "flex";
-      const place = () => {
+      const placeNow = () => {
         // Loop runs while the cover is INTENDED on (dataset.on), not while it's
         // visible - so we can hide it for an overlay and still restore it after.
         if (!cover || cover.dataset.on !== "1") return;
         const e = P.getEditor();
-        if (!e) { coverRaf = requestAnimationFrame(place); return; }
+        if (!e) return;
         // Re-assert the typing mask on the CURRENT editor node: sites that
         // recreate the editor on each inject/clear (Kimi's Vue) drop the class,
         // which would un-hide the raw text and un-cap its height. Cheap idempotent
@@ -1796,7 +1903,6 @@ const ZSUiController = (() => {
           (P.captchaPresent && P.captchaPresent())
         ) {
           cover.style.display = "none";
-          coverRaf = requestAnimationFrame(place);
           return;
         }
         cover.style.display = "flex";
@@ -1897,8 +2003,13 @@ const ZSUiController = (() => {
         // corner radius so the cover's square corners don't poke past the card's
         // rounded ones. Editor-sized covers keep the CSS default.
         if (P.coverTarget) cover.style.borderRadius = getComputedStyle(covNode).borderRadius;
+      };
+      const place = () => {
+        if (destroyed || !cover || cover.dataset.on !== "1") return;
+        placeNow();
         coverRaf = requestAnimationFrame(place);
       };
+      coverNow = placeNow;
       place();
     }
 
@@ -1911,16 +2022,48 @@ const ZSUiController = (() => {
       setTimeout(() => { t.classList.remove("show"); setTimeout(() => t.remove(), 300); }, 3500);
     }
 
-    function banner(kind, title, msg) {
+    function banner(kind, title, msg, opts) {
+      const o = opts || {};
+      const countdownMs = Math.max(0, Number(o.countdownMs) || 0);
+      // Only countdown banners replace older countdown banners. Manual ones
+      // (bridge/stale, tracked via bridgeBannerEl) must stay.
+      if (countdownMs > 0) root.querySelectorAll(`.zs-banner.${kind}`).forEach((old) => {
+        if (old !== bridgeBannerEl && old.dataset && old.dataset.countdown) old.remove();
+      });
       const b = document.createElement("div");
       b.className = `zs-banner ${kind}`;
+      if (countdownMs > 0) b.dataset.countdown = "1";
+      const body = domEl("div", { className: "zs-banner-m", text: msg });
+      const closeBtn = domEl("button", { className: "zs-banner-x", text: "Close" });
       b.replaceChildren(
         domEl("div", { className: "zs-banner-t", text: title }),
-        domEl("div", { className: "zs-banner-m", text: msg }),
-        domEl("div", { className: "zs-banner-acts" }, domEl("button", { className: "zs-banner-x", text: "Close" }))
+        body,
+        domEl("div", { className: "zs-banner-acts" }, closeBtn)
       );
-      b.querySelector(".zs-banner-x").addEventListener("click", () => b.remove());
+      let timer = null;
+      const close = () => {
+        clearInterval(timer);
+        b.remove();
+      };
+      closeBtn.addEventListener("click", close);
       root.appendChild(b);
+      if (countdownMs > 0) {
+        const end = Date.now() + countdownMs;
+        const tick = () => {
+          // A banner removed by its caller (or replaced by a newer one) must not
+          // leave this interval running forever.
+          if (!b.isConnected) { clearInterval(timer); return; }
+          const left = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+          body.textContent = `${msg} Retrying in ${left} s…`;
+          if (left > 0) return;
+          clearInterval(timer);
+          if (typeof o.onExpire === "function") o.onExpire();
+          close();
+        };
+        tick();
+        timer = setInterval(tick, 250);
+      }
+      return b;
     }
 
     // Left-hand snapgentV3 popup showing the latest screen_capture. Fed from the
@@ -1985,10 +2128,28 @@ const ZSUiController = (() => {
       const body = wrap.querySelector(".zs-shot-body");
       if (body) body.style.maxHeight = `${Math.max(120, Math.min(Math.round(vh * 0.42), room))}px`;
     }
-    window.addEventListener("resize", () => { if (shotNode && shotNode.isConnected) placeShot(shotNode); });
+    track(window, "resize", () => { if (shotNode && shotNode.isConnected) placeShot(shotNode); });
 
     build();
-    return { setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
+    function destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      for (const dispose of disposers.slice().reverse()) { try { dispose(); } catch {} }
+      if (themeObs) { try { themeObs.disconnect(); } catch {} themeObs = null; }
+      if (themeTimer) { clearTimeout(themeTimer); themeTimer = null; }
+      if (typeof cancelAnimationFrame === "function") {
+        if (barRaf) cancelAnimationFrame(barRaf);
+        if (coverRaf) cancelAnimationFrame(coverRaf);
+        if (targetRaf) cancelAnimationFrame(targetRaf);
+      }
+      barRaf = null;
+      coverRaf = null;
+      targetRaf = null;
+      if (root && typeof root.remove === "function") root.remove();
+      try { document.documentElement.classList.remove(`zs-site-${P.id}`); } catch {}
+    }
+
+    return { setStatus, setTarget, getTargetName, staleExtensionAlert, setStarted, setStarting, showStop, markStopping, inputCover, toast, banner, showImages, nudgeStart, updateStartGate, refreshSetup, getCustomPrompt, destroy, openMenu: (toSupport) => openMenuFn && openMenuFn(toSupport) };
   }
 
   return { createUiController };

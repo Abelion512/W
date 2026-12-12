@@ -59,7 +59,7 @@ const ZSProvider = (() => {
   const isUserItem = (item) => !!item && item.matches(S.user);
   const isAssistantItem = (item) => !!item && item.matches(S.assistant);
   const allItems = () => [...document.querySelectorAll(`${S.user},${S.assistant}`)]
-    .filter(excluded);
+    .filter((el) => excluded(el));
   const assistantItems = () => allItems().filter(isAssistantItem);
   const assistantCount = () => assistantItems().length;
   const userCount = () => allItems().filter(isUserItem).length;

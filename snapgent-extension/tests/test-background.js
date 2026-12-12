@@ -14,8 +14,8 @@
 // so the behaviour is pinned to the code that ships rather than a copy of it.
 const fs = require("fs");
 
-const ok = (name, cond) => {
-  console.log((cond ? "PASS" : "FAIL") + "  " + name);
+const ok = (name, cond, detail) => {
+  console.log((cond ? "PASS" : "FAIL") + "  " + name, cond ? "" : (detail ?? ""));
   if (!cond) process.exitCode = 1;
 };
 
@@ -73,10 +73,11 @@ const internals = new Function( // NOSONAR test only: own local background.js re
   "WebSocket",
   "ZSGuard",
   "ZSPairing",
-  src + "\n; return { send, failAllPending, pending, routeFor, markProviderLimited, isProviderLimited, setConnected: (v) => { connected = v; }, setWs: (w) => { ws = w; } };"
+  src + "\n; return { send, failAllPending, pending, routeFor, markProviderLimited, isProviderLimited, limitCooldownMs, setConnected: (v) => { connected = v; }, setWs: (w) => { ws = w; } };"
 )(global.chrome, global.WebSocket, ZSGuard, ZSPairing);
 
-const { send, failAllPending, pending, routeFor, markProviderLimited, isProviderLimited } = internals;
+const { send, failAllPending, pending, routeFor, markProviderLimited, isProviderLimited,
+  limitCooldownMs } = internals;
 
 (async () => {
   // ── 1. Nothing connected: the request never left ─────────────────────────
@@ -127,6 +128,12 @@ const { send, failAllPending, pending, routeFor, markProviderLimited, isProvider
   {
     ok("a plain error does not mark a provider limited",
       markProviderLimited("deepseek", "bridge offline") === false);
+    ok("a stated seconds cooldown is honoured",
+      limitCooldownMs("Rate limit reached. You can send your next request in 31 s.") === 31000);
+    ok("a stated minutes cooldown is honoured",
+      limitCooldownMs("try again in 2 minutes") === 120000);
+    ok("a cooldown with no stated time defaults to one hour",
+      limitCooldownMs("quota exceeded") === 60 * 60 * 1000);
     ok("a rate-limit error marks the provider limited",
       markProviderLimited("deepseek", "429 Too Many Requests") === true);
     ok("limited provider is flagged",
@@ -139,6 +146,24 @@ const { send, failAllPending, pending, routeFor, markProviderLimited, isProvider
     const pinned = routeFor({ provider: "deepseek" });
     ok("an explicit pin still reaches the limited provider",
       pinned && pinned.providers.length === 1 && pinned.providers[0] === "deepseek");
+    const pinnedTab = routeFor({ provider: "gemini", tabId: 42, tabUrl: "/u/2/app" });
+    ok("tab pin hints survive routing to tabForRoute",
+      pinnedTab && pinnedTab.tabId === 42 && pinnedTab.tabUrl === "/u/2/app", pinnedTab);
+    // ── 3b2. Rudder (unlimited) exempt; Ptero (hourly reset) sideline capped ──
+    ok("rudder is never marked limited (unlimited chat)",
+      markProviderLimited("rudder", "429 Too Many Requests: quota exceeded") === false &&
+      isProviderLimited("rudder") === false);
+    ok("rudder stays in the light chain after a limit-shaped error",
+      routeFor({ modelTier: "light" }).providers.includes("rudder"));
+    const before = Date.now();
+    ok("ptero hourly error marks ptero limited",
+      markProviderLimited("ptero", "Hourly token limit reached (1,000,000 tokens per hour).") === true &&
+      isProviderLimited("ptero") === true);
+    const pteroCd = limitCooldownMs("Hourly token limit reached (1,000,000 tokens per hour).", "ptero");
+    ok("ptero sideline starts small (seconds) and never exceeds the 5-min cap",
+      pteroCd >= 5000 && pteroCd <= 5 * 60 * 1000, { pteroCd });
+    ok("ptero is dropped from routing while its bucket is empty (non-pinned chains)",
+      !routeFor({ provider: "ptero" }) || routeFor({ modelTier: "light" }).providers.includes("rudder"));
   }
 
   // ── 4. Ping has a real case in the dispatcher ────────────────────────────

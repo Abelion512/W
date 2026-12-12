@@ -51,7 +51,14 @@ tests:
       - any-glob-to-any-file:
           - tests/**
           - e2e/**
-          - snapgent-extension/tests/test-*.js
+          - snapgent-extension/tests/**
+          - artifacts/**
+
+evidence:
+  - changed-files:
+      - any-glob-to-any-file:
+          - docs/assets/**
+          - docs/flows/**
 
 model-catalog:
   - changed-files:

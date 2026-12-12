@@ -4,11 +4,11 @@ Both launchers resolve a project argument the same way: an existing path is
 used as-is; otherwise a bare name is looked up under ZS_PROJECTS_ROOT, then
 the folder containing this repo, then the current directory. Linux_Start.sh
 must hand the bridge an absolute path even after it cds into its own folder,
-and switch-project.sh must pass that absolute path to setup-config.py and
+and sw.sh must pass that absolute path to setup-config.py and
 wait for the bridge's restart acknowledgement.
 
 Resolution tests run the real scripts with a stub python3 first on PATH. The
-bridge tests run the real switch-project.sh against a fake WebSocket server,
+bridge tests run the real sw.sh against a fake WebSocket server,
 so the restart wait, health reporting, and config rewrite are exercised.
 """
 
@@ -173,7 +173,7 @@ class ProjectResolutionTests(unittest.TestCase):
         self.assertEqual(self._captured(self.bridge_root), project.resolve())
 
     def test_switch_relative_path_passes_absolute_root_to_setup(self):
-        script = self._copy_launcher("switch-project.sh")
+        script = self._copy_launcher("sw.sh")
         project = self.base / "proj"
         project.mkdir()
         result = self._run(script, ["proj"], self.base)
@@ -181,7 +181,7 @@ class ProjectResolutionTests(unittest.TestCase):
         self.assertEqual(self._captured(self.setup_root), project.resolve())
 
     def test_switch_bare_name_uses_projects_root(self):
-        script = self._copy_launcher("switch-project.sh")
+        script = self._copy_launcher("sw.sh")
         project = self.base / "projects" / "App"
         project.mkdir(parents=True)
         elsewhere = self.base / "elsewhere"
@@ -196,7 +196,7 @@ class ProjectResolutionTests(unittest.TestCase):
         self.assertEqual(self._captured(self.setup_root), project.resolve())
 
     def test_switch_bare_name_uses_parent_of_launcher(self):
-        script = self._copy_launcher("switch-project.sh")
+        script = self._copy_launcher("sw.sh")
         project = self.base / "App"
         project.mkdir()
         elsewhere = self.base / "elsewhere"
@@ -206,21 +206,21 @@ class ProjectResolutionTests(unittest.TestCase):
         self.assertEqual(self._captured(self.setup_root), project.resolve())
 
     def test_switch_unknown_project_does_not_configure(self):
-        script = self._copy_launcher("switch-project.sh")
+        script = self._copy_launcher("sw.sh")
         result = self._run(script, ["Nope"], self.base)
         self.assertEqual(result.returncode, 1)
         self.assertIn("project not found", result.stdout)
         self.assertFalse(self.setup_root.exists())
 
     def test_switch_requires_an_argument(self):
-        script = self._copy_launcher("switch-project.sh")
+        script = self._copy_launcher("sw.sh")
         result = self._run(script, [], self.base)
         self.assertEqual(result.returncode, 1)
         self.assertIn("Usage", result.stdout)
         self.assertFalse(self.setup_root.exists())
 
     def test_switch_path_with_spaces(self):
-        script = self._copy_launcher("switch-project.sh")
+        script = self._copy_launcher("sw.sh")
         project = self.base / "project with spaces"
         project.mkdir()
         result = self._run(script, [project.name], self.base)
@@ -228,7 +228,7 @@ class ProjectResolutionTests(unittest.TestCase):
         self.assertEqual(self._captured(self.setup_root), project.resolve())
 
     def test_switch_dash_leading_folder(self):
-        script = self._copy_launcher("switch-project.sh")
+        script = self._copy_launcher("sw.sh")
         project = self.base / "-dash"
         project.mkdir()
         result = self._run(script, [project.name], self.base)
@@ -236,7 +236,7 @@ class ProjectResolutionTests(unittest.TestCase):
         self.assertEqual(self._captured(self.setup_root), project.resolve())
 
     def test_switch_prefers_bundled_venv_python(self):
-        script = self._copy_launcher("switch-project.sh")
+        script = self._copy_launcher("sw.sh")
         project = self.base / "proj"
         project.mkdir()
         venv_bin = self.base / "tool" / ".venv-snapgent" / "bin"
@@ -257,9 +257,9 @@ class ProjectResolutionTests(unittest.TestCase):
     def _copy_switch_tool(self) -> Path:
         tool = self.base / "tool"
         tool.mkdir(exist_ok=True)
-        for name in ("switch-project.sh", "setup-config.py"):
+        for name in ("sw.sh", "setup-config.py"):
             shutil.copy2(ROOT / name, tool / name)
-        script = tool / "switch-project.sh"
+        script = tool / "sw.sh"
         script.chmod(0o755)
         return script
 
@@ -294,7 +294,7 @@ class ProjectResolutionTests(unittest.TestCase):
                 except asyncio.TimeoutError:
                     proc.kill()
                     await proc.wait()
-                    self.fail("switch-project.sh did not finish")
+                    self.fail("sw.sh did not finish")
                 return proc.returncode, out.decode(), err.decode()
 
         return asyncio.run(scenario())

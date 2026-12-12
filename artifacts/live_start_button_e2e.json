@@ -1,0 +1,34 @@
+{
+  "bar injected with a clickable Start label": {
+    "ok": true,
+    "detail": "{'bar': True, 'text': '\u25b6\ufe0e Start', 'kind': 'start', 'disabled': False, 'pe': 'auto', 'rect': {'x': 534.3250122070312, 'y': 664.7999877929688, 'w': 70.63750457763672, 'h': 32}, 'hit': 'zs-action', 'hitIsButton': True, 'state': 'Ready.'}"
+  },
+  "Start button passes pointer-events (Gemini click-through composer)": {
+    "ok": true,
+    "detail": "{'pointerEvents': 'auto'}"
+  },
+  "elementFromPoint resolves to the Start button": {
+    "ok": true,
+    "detail": "{'hit': 'zs-action', 'rect': {'x': 534.3250122070312, 'y': 664.7999877929688, 'w': 70.63750457763672, 'h': 32}}"
+  },
+  "Start is enabled on a fresh chat": {
+    "ok": true,
+    "detail": "{'disabled': False, 'kind': 'start'}"
+  },
+  "Switch-AI menu opens inside viewport, clear of the composer": {
+    "ok": true,
+    "detail": "{'menu': {'x': 194, 'y': 358.4469909667969, 'right': 714, 'bottom': 657.2469787597656, 'w': 520, 'h': 298.79998779296875}, 'input': {'x': 16, 'y': 705.6000366210938, 'right': 713.6000366210938, 'bottom': 785.6000366210938, 'w': 697.6000366210938, 'h': 80}, 'bar': {'x': 16, 'y': 662.7999877929688, 'right': 714, 'bottom': 705.5999870300293, 'w': 698, 'h': 42.79999923706055}, 'inside': True, 'clear':"
+  },
+  "sidebar drawer hides toolbar and lighting": {
+    "ok": true,
+    "detail": "{'glow': 'none', 'bar': 'none', 'drawer': True}"
+  },
+  "closing drawer restores toolbar and lighting": {
+    "ok": true,
+    "detail": "{'glow': 'block', 'bar': 'flex'}"
+  },
+  "real mouse click starts the session": {
+    "ok": true,
+    "detail": "{'before': 'Ready.', 'after': 'Starting\u2026'}"
+  }
+}

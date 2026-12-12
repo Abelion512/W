@@ -1,0 +1,12 @@
+[05:06:55] live agent card: Snapgent Web Chat / 1.0
+[05:06:55] existing Gemini tab kept untouched: Initializing Repository Command List - Google Gemini
+[05:06:55] bridge WS connected (attempt 1)
+[05:06:56] opened dedicated Gemini tab C7B3C389A762
+[05:07:03] extension injected in new tab; state=Ready.
+[05:07:03] dedicated tab fronted for A2A task
+[05:07:03] A2A submit failed: HTTPError: HTTP Error 401: Unauthorized
+[05:07:33] CDP check failed: TypeError: object dict can't be used in 'await' expression
+[05:08:04] CDP check failed: TypeError: object dict can't be used in 'await' expression
+[05:08:34] CDP check failed: TypeError: object dict can't be used in 'await' expression
+[05:09:04] CDP check failed: TypeError: object dict can't be used in 'await' expression
+[05:09:34] CDP check failed: TypeError: object dict can't be used in 'await' expression

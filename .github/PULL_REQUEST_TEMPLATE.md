@@ -49,7 +49,7 @@ Fixes #
 | `python -m pytest -q` | |
 | `python -m pyflakes ...` | |
 | `node snapgent-extension/tests/test-*.js` | |
-| live check | |
+| live check (real site/browser, screenshot in `docs/assets/`) | |
 
 ## Trade-off
 
@@ -60,7 +60,8 @@ Fixes #
 - [ ] Commits follow Conventional Commits (`fix(scope):`, `feat(scope):`)
 - [ ] PR title is the same conventional form as the main commit
 - [ ] Only changes related to this fix/feature; no drive-by edits
-- [ ] Tests added or updated for the changed behaviour
+- [ ] Tests added or updated for the changed behaviour (TDD: failing test first, then fix)
+- [ ] Live evidence photo committed under `docs/assets/` and linked above — or N/A for docs/CI-only changes
 - [ ] CI is green (`tests`, `e2e`, plus `labeler` on PRs from this repo)
 - [ ] Docs updated where behaviour or setup changed — or N/A
 - [ ] Review bot findings answered in-thread and fixed in their own commit

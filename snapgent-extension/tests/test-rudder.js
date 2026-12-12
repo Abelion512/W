@@ -409,6 +409,18 @@ function ok(name, condition, detail = "") {
   ok("server character-limit text is classified as too long",
     P.isTooLongMsg("This message is 5,001 characters; the limit is 4,000. Shorten it, or send it in parts."));
 
+  // Rudder chat is unlimited: a transient limit-shaped notice gets a short,
+  // ramping settle (seconds first, never over 5 min) so the core retries
+  // instead of ending the task. A genuine too-long/char-cap notice gets 0.
+  ok("retryAfterMs ramps from seconds on a transient limit notice",
+    P.retryAfterMs("Too many requests, please try again") === 3000 &&
+    P.retryAfterMs("Too many requests, please try again", 2) === 12000 &&
+    P.retryAfterMs("Too many requests, please try again", 9) <= 5 * 60 * 1000,
+    { a1: P.retryAfterMs("Too many requests, please try again"), a2: P.retryAfterMs("Too many requests, please try again", 2) });
+  ok("retryAfterMs returns 0 for genuine too-long/char-cap notices",
+    P.retryAfterMs("Conversation too long. Start a new chat.") === 0 &&
+    P.retryAfterMs("This message is 5,001 characters; the limit is 4,000. Shorten it, or send it in parts.") === 0);
+
   // Compact prompt must actually fit Rudder's cap.
   const ZS = new Function(
     fs.readFileSync(__dirname + "/../core/config.js", "utf8") + "; return ZS;"

@@ -17,10 +17,10 @@ worktree, bukan checkout utama. Checkout utama tetap `upstream-core-fixes`.
 ## Kembali ke repo utama
 
 ```
-bash /media/abelion/Isaf/ican/project/webmcp/switch-project.sh /media/abelion/Isaf/ican/project/webmcp
+bash /media/abelion/Isaf/ican/project/webmcp/sw.sh /media/abelion/Isaf/ican/project/webmcp
 ```
 
-`switch-project.sh` menulis `config.json` dan memanggil `restart_mcp`; tidak
+`sw.sh` menulis `config.json` dan memanggil `restart_mcp`; tidak
 perlu restart service. Perhatikan: skrip itu menulis arg `workspace_mcp.py` ke
 path repo utama, jadi tool binary ikut balik.
 

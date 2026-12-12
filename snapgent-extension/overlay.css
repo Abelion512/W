@@ -158,6 +158,14 @@ html.zs-light {
   font-family: var(--zs-font-ui);
 }
 
+/* Some hosts (measured on Gemini's zero-state composer) set
+   pointer-events:none on the inline container the bar is injected into.
+   Pointer events inherit, so without an explicit opt-in the whole toolbar
+   looks normal but elementFromPoint hits the site's input instead. */
+#zs-bar,
+#zs-bar button,
+#zs-bar select { pointer-events: auto; }
+
 /* ── composer halo: follows the site's input box, click-through ──────────── */
 #zs-composer-glow {
   position: fixed; display: none; pointer-events: none;
@@ -281,16 +289,16 @@ html.zs-light #zs-bar.zs-prov-gemini {
   --zs-menu-bg: #f0f4f9;
   --zs-content: #1f1f1f;
   --zs-content-muted: #444746;
-  --zs-accent: #1a73e8;
-  --zs-accent-hover: #1557b0;
-  --zs-accent-soft: #1a73e8;
-  --zs-pill-bg: rgba(26, 115, 232, 0.08);
-  --zs-pill-hover-bg: rgba(26, 115, 232, 0.15);
+  --zs-accent: #1d4ed8;
+  --zs-accent-hover: #1e40af;
+  --zs-accent-soft: #1d4ed8;
+  --zs-pill-bg: rgba(29, 78, 216, 0.08);
+  --zs-pill-hover-bg: rgba(29, 78, 216, 0.15);
   --zs-pill-fg: #1f1f1f;
-  --zs-pill-border: rgba(26, 115, 232, 0.36);
+  --zs-pill-border: rgba(29, 78, 216, 0.36);
   --zs-hairline: rgba(68, 71, 70, 0.18);
   --zs-divider: rgba(68, 71, 70, 0.12);
-  --zs-ring-shadow: 0 0 0 1px rgba(26, 115, 232, 0.36), 0 0 10px rgba(26, 115, 232, 0.12);
+  --zs-ring-shadow: 0 0 0 1px rgba(29, 78, 216, 0.36), 0 0 10px rgba(29, 78, 216, 0.12);
 }
 
 /* 2. DeepSeek (chat.deepseek.com) — slate charcoal + royal blue + Inter */

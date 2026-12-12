@@ -121,7 +121,7 @@ Run `bash Linux_Start.sh` (or `python3 setup-config.py` with `ZS_WORKSPACE_ROOT`
 
 To use a different project folder, pass it as the first argument:
 `bash Linux_Start.sh ../CyClops`. To switch while the bridge is already
-running, use `bash switch-project.sh ../CyClops`; it rewrites `config.json`
+running, use `bash sw.sh ../CyClops`; it rewrites `config.json`
 and restarts the bridge's MCP servers. A bare name is looked up in
 `ZS_PROJECTS_ROOT`, the folder containing this repo, then the current
 directory.
@@ -257,12 +257,13 @@ snapgent-full/
 ├── docs/                      # Design, security/ops, and code standards
 ├── scripts/                   # One-off tooling
 ├── a2a_server.py              # A2A HTTP facade over bridge.submit_prompt
+├── activity_audit.py          # Structured JSONL activity audit log (logs/activity_audit.jsonl)
 ├── harness_loop.py            # Harness-owned A2A retry loop
 ├── context_sandbox.py         # Per-task context file sandbox
 ├── setup-config.py            # Configures the Linux workspace MCP server
 ├── config.json                # Generated locally by launchers (not tracked)
 ├── Linux_Start.sh             # Linux bridge launcher
-├── switch-project.sh          # Switch a running bridge's workspace root
+├── sw.sh                      # Switch a running bridge's workspace root
 ├── bridge.py                  # Cross-platform Python MCP bridge
 ├── bridge_auth.py             # Handshake policy: origin allowlist, token file, rotation
 ├── requirements.txt           # Pinned runtime dependency (websockets)
@@ -282,6 +283,7 @@ snapgent-full/
 ├── e2e/                       # Live end-to-end scripts (need a real bridge/browser)
 │   ├── e2e_live.py            # Real bridge + subprocess on an ephemeral port
 │   ├── smoke_extension_live.py  # Handshake/rotation smoke in headless Chrome
+│   ├── ui_theme_e2e.py          # Rendered popup contrast in both OS appearances
 │   └── a2a_matrix_live.py     # Per-provider A2A matrix, cold + warm rounds
 └── sync-upstream.sh           # Sync with upstream, keeping purged paths deleted
 ```
@@ -316,11 +318,13 @@ Start with [`docs/security-and-ops.md`](docs/security-and-ops.md) for
 the containment model, the `run_command` policy, bridge recovery, and
 how to diagnose a running bridge (including opt-in JSON logging with
 `ZS_BRIDGE_LOG_JSON=1`). Code structure, naming, and test conventions
-are in [`docs/code-standards.md`](docs/code-standards.md).
+are in [`scripts/agent_text_check.py`](scripts/agent_text_check.py).
 
 Tests: `/usr/bin/python3 -m pytest -q` (Python), `node
 snapgent-extension/tests/test-*.js` (extension stub-DOM), and
-`/usr/bin/python3 e2e/e2e_live.py` (live bridge + subprocess).
+`/usr/bin/python3 e2e/e2e_live.py` (live bridge + subprocess), and
+`python3 e2e/ui_theme_e2e.py` (popup contrast in emulated light/dark, headless
+Chrome).
 GitHub Actions runs the same suites on every push/PR. The pairing and rotation
 handshake needs a real browser, so it has its own manual smoke:
 `/usr/bin/python3 e2e/smoke_extension_live.py` (headless Chrome, throwaway

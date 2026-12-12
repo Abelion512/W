@@ -49,7 +49,7 @@ const ZSProvider = (() => {
   const isUserItem = (item) => !!item && item.matches(S.user);
   const isAssistantItem = (item) => !!item && item.matches(S.assistant);
   const allItems = () => [...document.querySelectorAll(`${S.user},${S.assistant}`)]
-    .filter(excluded);
+    .filter((el) => excluded(el));
 
   function getEditor() {
     if (visible(lockedEditor) && excluded(lockedEditor)) return lockedEditor;
@@ -357,7 +357,7 @@ const ZSProvider = (() => {
   }
 
   const authLinkVisible = (root) =>
-    [...root.querySelectorAll('a[href*="/login"],a[href*="signin"],a[href*="sign-in"]')].some(visible);
+    [...root.querySelectorAll('a[href*="/login"],a[href*="signin"],a[href*="sign-in"]')].some((el) => visible(el));
   const authWall = () => {
     if (/^\/login(?:[/?]|$)/.test(location.pathname)) return true;
     return [...document.querySelectorAll('[role="dialog"]')]
@@ -389,6 +389,18 @@ const ZSProvider = (() => {
     return null;
   }
   const isTooLongMsg = (text) => /conversation.{0,30}(too long|limit)|context.{0,20}limit|message is .{0,40}characters; the limit is|shorten it, or send it in parts/i.test(text);
+  // Rudder chat is unlimited, so a limit-shaped notice here is transient
+  // (a busy blip), never a quota. Declare a short settle so the core's
+  // limit-retry branch waits seconds and resumes instead of ending the task:
+  // attempt 1 ~3s, attempt 2 ~12s, attempt 3+ ~48s - the core clamps the
+  // total across retries to 5 min regardless. A genuine "conversation too
+  // long" / char-cap notice returns 0 so it still ends immediately.
+  const LIMIT_NOTICE_RE = /(?:too many requests|rate.?limit|quota|try again|busy|temporarily unavailable|please wait|slow down)/i;
+  const retryAfterMs = (text, attempt) => {
+    if (!LIMIT_NOTICE_RE.test(text || "")) return 0;
+    const n = Math.max(1, Number(attempt) || 1);
+    return Math.min(3000 * Math.pow(4, n - 1), 5 * 60 * 1000);
+  };
   // turnHalted, findContinueBtn, clickContinueBtn, isBusyMsg inherited from ZSProviderBase.
   const conversationKey = () => {
     if (location.pathname === "/" || location.pathname === "/chat" || location.pathname === "/chat/") return "";
@@ -460,7 +472,7 @@ const ZSProvider = (() => {
     setInputLock, typeAndSend, stopGeneration,
     isGenerating, isHardGenerating,
     enforceComposer, ensureComposerReady,
-    scanError, isTooLongMsg,
+    scanError, isTooLongMsg, retryAfterMs,
     attachImages: () => false,
     clearAttachments: () => {},
     conversationKey, installSendHooks, findToolBlockSpot,
