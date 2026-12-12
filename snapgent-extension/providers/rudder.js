@@ -49,7 +49,7 @@ const ZSProvider = (() => {
   const isUserItem = (item) => !!item && item.matches(S.user);
   const isAssistantItem = (item) => !!item && item.matches(S.assistant);
   const allItems = () => [...document.querySelectorAll(`${S.user},${S.assistant}`)]
-    .filter(excluded);
+    .filter((el) => excluded(el));
 
   function getEditor() {
     if (visible(lockedEditor) && excluded(lockedEditor)) return lockedEditor;
@@ -357,7 +357,7 @@ const ZSProvider = (() => {
   }
 
   const authLinkVisible = (root) =>
-    [...root.querySelectorAll('a[href*="/login"],a[href*="signin"],a[href*="sign-in"]')].some(visible);
+    [...root.querySelectorAll('a[href*="/login"],a[href*="signin"],a[href*="sign-in"]')].some((el) => visible(el));
   const authWall = () => {
     if (/^\/login(?:[/?]|$)/.test(location.pathname)) return true;
     return [...document.querySelectorAll('[role="dialog"]')]
