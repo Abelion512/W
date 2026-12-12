@@ -1,0 +1,9 @@
+{
+  "allow": [
+    {
+      "rule": "CS-CD-026",
+      "path": "tests",
+      "reason": "Synthetic auth/token fixtures used in bridge, A2A, and security unit tests"
+    }
+  ]
+}
