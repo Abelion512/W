@@ -595,6 +595,9 @@ class Bridge:
         # prompt ids whose context is sandbox-only; tool calls from their owner
         # socket are rejected while they run.
         self._context_only_prompts: set = set()
+        # CLI relay state; only token-authenticated clients may drive it.
+        self.terminal_extensions: set = set()
+        self.terminal_requests: Dict[str, Any] = {}
 
     def _audit_fields_for_prompt(self, prompt_id: Optional[str]) -> Dict[str, Any]:
         if not isinstance(prompt_id, str) or not prompt_id:
@@ -1207,6 +1210,14 @@ class Bridge:
     async def _finalize_client(self, websocket: Any, origin: Optional[str]) -> None:
         """Drop every trace of a departing socket, even if its handler is cancelled."""
         self._client_token_auth.pop(websocket, None)
+        if websocket in self.terminal_extensions:
+            for relay_id, owner in list(self.terminal_requests.items()):
+                await self._send_client(owner, {"type": "terminal_event", "request_id": relay_id, "event": "error", "data": "Browser extension disconnected."})
+                self.terminal_requests.pop(relay_id, None)
+        self.terminal_extensions.discard(websocket)
+        for key, owner in list(self.terminal_requests.items()):
+            if owner is websocket:
+                del self.terminal_requests[key]
         async with self._client_lock:
             self.clients.discard(websocket)
             remaining = bool(self.clients)
@@ -1372,6 +1383,42 @@ class Bridge:
             finally:
                 await self._finalize_client(websocket, origin)
 
+    async def _terminal_relay(self, websocket: Any, request: Dict[str, Any], request_id: Any, kind: Any) -> bool:
+        """CLI relay arms; False means kind is not a terminal kind."""
+        if kind == "terminal_register":
+            if self.token and not self._client_token_auth.get(websocket):
+                await self._send_client(websocket, {"type": "error", "id": request_id, "error": "Bridge token required."})
+            else:
+                self.terminal_extensions.add(websocket)
+                await self._send_client(websocket, {"type": "terminal_registered", "id": request_id, "ok": True})
+            return True
+        if kind in ("terminal_sessions", "terminal_prompt"):
+            if self.token and not self._client_token_auth.get(websocket):
+                await self._send_client(websocket, {"type": "error", "id": request_id, "error": "Bridge token required."})
+                return True
+            extensions = list(self.terminal_extensions)
+            if len(extensions) != 1:
+                await self._send_client(websocket, {"type": "error", "id": request_id, "error": "Expected one connected Snapgent extension. Reload the extension and chat tab."})
+                return True
+            if kind == "terminal_prompt" and (not isinstance(request.get("text"), str) or not request["text"].strip() or len(request["text"]) > 100000):
+                await self._send_client(websocket, {"type": "error", "id": request_id, "error": "Prompt must contain 1-100000 characters."})
+                return True
+            relay_id = uuid.uuid4().hex
+            self.terminal_requests[relay_id] = websocket
+            await self._send_client(extensions[0], {"type": kind, "request_id": relay_id, "tab_id": request.get("tab_id"), "text": request.get("text")})
+            return True
+        if kind == "terminal_event":
+            if websocket not in self.terminal_extensions:
+                return True
+            relay_id = request.get("request_id")
+            owner = self.terminal_requests.get(relay_id)
+            if owner:
+                await self._send_client(owner, {"type": "terminal_event", "id": request.get("id"), "event": request.get("event"), "request_id": relay_id, "data": request.get("data")})
+                if request.get("event") in ("done", "error", "sessions"):
+                    self.terminal_requests.pop(relay_id, None)
+            return True
+        return False
+
     async def _handle_request(self, websocket: Any, request: Dict[str, Any]) -> None:
         request_id = request.get("id")
         kind = request.get("type")
@@ -1381,6 +1428,8 @@ class Bridge:
                 {"id": request_id, "ok": False,
                  "error": "Bridge token required for this operation."},
             )
+            return
+        if await self._terminal_relay(websocket, request, request_id, kind):
             return
         if kind == "ping":
             await self._send_client(websocket, {"type": "pong", "id": request_id})

@@ -345,6 +345,7 @@ let toolsCache = [];
 let mcpAlive = false;
 let serversCache = [];
 let bridgeVersion = null;
+const terminalRequests = new Map(); // CLI relay id -> tab id
 // Last get_bridge_status payload from the bridge (sanitized: no log_tail
 // contents, see refreshBridgeStatus). null = old bridge or not fetched yet.
 let bridgeStatusCache = null;
@@ -475,6 +476,7 @@ async function connect() {
     reconnectDelay = RECONNECT_MIN;
     lastMessageAt = Date.now();
     log("connected to bridge");
+    try { ws.send(JSON.stringify({ type: "terminal_register" })); } catch {}
     flushConnectionWaiters();
     broadcastStatus();
     refreshBridgeStatus();
@@ -711,6 +713,10 @@ function handleBridgeMessage(msg) {
   // JSON.parse accepts "null", "42" and arrays; the `in`/property reads below
   // would throw on those and break the socket's message handler.
   if (!msg || typeof msg !== "object" || Array.isArray(msg)) return;
+  if (msg.type === "terminal_sessions" || msg.type === "terminal_prompt") {
+    handleTerminalRequest(msg);
+    return;
+  }
   if ("studio" in msg && (typeof msg.studio === "boolean" || msg.studio === null)) {
     studioConnected = msg.studio;
   }
@@ -1043,6 +1049,42 @@ function providerOf(url) {
   return "";
 }
 
+function terminalEvent(requestId, event, data) {
+  if (connected && ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: "terminal_event", request_id: requestId, event, data }));
+  }
+  if (event === "done" || event === "error") terminalRequests.delete(requestId);
+}
+
+async function handleTerminalRequest(msg) {
+  const requestId = msg.request_id;
+  try {
+    const tabs = await chrome.tabs.query({ url: PROVIDER_URLS });
+    const sessions = (await Promise.all(tabs.map(async (tab) => {
+      try {
+        const status = await chrome.tabs.sendMessage(tab.id, { type: "zs-terminal-status" });
+        return status && status.started ? { id: tab.id, title: tab.title || "AI chat", url: tab.url, state: status.state || "unknown" } : null;
+      } catch { return null; }
+    }))).filter(Boolean);
+    if (msg.type === "terminal_sessions") { terminalEvent(requestId, "sessions", sessions); return; }
+    const selected = msg.tab_id == null ? (sessions.length === 1 ? sessions[0] : null) : sessions.find((s) => s.id === msg.tab_id);
+    if (!selected) {
+      terminalEvent(requestId, "error", sessions.length === 0 ? "No active Snapgent chat. Open a supported chat and click Start session." : "Select a chat tab with --tab. Run `python3 snapgent_cli.py --list` to see tab IDs.");
+      return;
+    }
+    terminalRequests.set(requestId, selected.id);
+    let reply;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      reply = await chrome.tabs.sendMessage(selected.id, { type: "zs-terminal-prompt", requestId, text: msg.text });
+      if (!reply || reply.ok || reply.kind !== "transient") break;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    if (!reply || !reply.ok) terminalEvent(requestId, "error", (reply && reply.error) || "Chat tab did not accept the prompt.");
+  } catch (error) {
+    terminalEvent(requestId, "error", String(error));
+  }
+}
+
 function statusObj() {
   return { type: "zs-status", connected, authRequired, rotatingToken, savedToken: !!bridgeToken, mcpAlive, bridgeVersion, bridgeStatus: bridgeStatusCache, studio: studioConnected, studioApp, studioProc, tools: toolsCache.length, servers: serversCache, usage: lastUsage };
 }
@@ -1091,6 +1133,10 @@ if (typeof chrome !== "undefined" && chrome.tabs) {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     switch (msg.type) {
+      case "zs-terminal-event":
+        if (sender.tab && terminalRequests.get(msg.requestId) === sender.tab.id) terminalEvent(msg.requestId, msg.event, msg.data);
+        sendResponse({ ok: true });
+        break;
       case "status":
         // Self-heal after a worker wake-up, but never while parked on a refused
         // token: an open tab polls this every 5 s and would redial each time.
