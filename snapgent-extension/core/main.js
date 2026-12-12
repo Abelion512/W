@@ -103,6 +103,12 @@
     { name: "Rudder", url: "https://rudder.chat/chat" },
   ];
   const TARGET_STORAGE_KEY = "zsSelectedMcpTarget";
+  let terminalRequest = null;
+  function terminalEmit(event, data) {
+    if (terminalRequest) {
+      try { chrome.runtime.sendMessage({ type: "zs-terminal-event", requestId: terminalRequest, event, data }); } catch {}
+    }
+  }
 
   // ── Background (multi-tab) sessions ─────────────────────────────────────
   // By default a session PARKS while its tab is hidden (see waitVisible): a
@@ -953,6 +959,7 @@
     let truncCount = 0;
     const MAX_TRUNC = 6;
     let finalText = "";
+    let hasFinalText = false;
     // Bounded retries for a turn the site leaves blank (most often right after a
     // tool result). One blank turn must not end the whole task with no answer.
     let emptyCount = 0;
@@ -1190,7 +1197,7 @@
           base = await submitAndGetBase(ZS.FEEDBACK.parseError(res.reason, failName));
           continue;
         }
-        if (res.kind === "text") { finalText = res.text || ""; break; } // final answer
+        if (res.kind === "text") { finalText = res.text || ""; hasFinalText = true; terminalEmit("done", finalText); break; } // final answer
 
         if (res.kind === "tool") {
           const calls = res.calls;
@@ -1236,6 +1243,7 @@
           // zloop/zResume markers (see the `executed` map).
           rememberExecuted(res.item);
           diag("tool.start", { name: call.tool });
+          terminalEmit("tool", { name: call.tool, phase: "start" });
           const feedback = await runTool(call);
           A.toolRunning = false;
           diag("tool.done", { name: call.tool, ok: !feedback.startsWith("ERROR"), out: feedback.slice(0, 50) });
@@ -1248,6 +1256,7 @@
             decorate.toolBox(res.item, call.tool, "err", "stopped", true, "", category);
             break;
           }
+          terminalEmit("tool", { name: call.tool, phase: "done", ok: !feedbackIsError(feedback), summary: outSummary(feedback) });
           const isErr = feedbackIsError(feedback);
           const outBody = stripOutputPrefix(feedback);
           // Trace the chip's DERIVED phase vs summary. Blender (and any MCP whose
@@ -1347,6 +1356,8 @@
       P.setInputLock(false); // always unlock, even on error or stop
       diag("loop.end");
     }
+    if (terminalRequest && !hasFinalText) terminalEmit("error", A.userStopped ? "Session stopped." : "Agent ended without a final text reply. Check the chat tab.");
+    terminalRequest = null;
     return finalText;
   }
 
@@ -3020,11 +3031,43 @@
   // (measured live: qwen and rudder both come back on an old thread), so the
   // "open a new chat" click has to be done for the caller instead of failing
   // with "Use an empty chat" and leaving the A2A client to guess why.
+  function terminalReadiness() {
+    if (A.starting) return "starting";
+    if (!A.started) return "not_started";
+    if (terminalRequest || A.running || P.isGenerating()) return "busy";
+    if (A.injecting) return "settling";
+    return "ready";
+  }
   const stopRuntimeMessages = ZSChannel.listenRuntimeMessages({
     onStatus: (status) => ui.setStatus(status),
     onOpenMenu: (atBottom) => ui.openMenu(atBottom),
     onA2APrompt: (prompt, promptId, opts) => a2a.runPrompt(prompt, promptId, opts),
     onA2AAbort: (promptId) => a2a.abortIfMatches(promptId, "bridge-cancel"),
+    onTerminalStatus: (sendResponse) => {
+      sendResponse({ started: !!A.started && !A.starting, state: terminalReadiness(), provider: P.displayName });
+    },
+    onTerminalPrompt: (msg, sendResponse) => {
+      if (typeof msg.text !== "string" || !msg.text.trim()) { sendResponse({ ok: false, error: "Prompt is empty." }); return; }
+      const state = terminalReadiness();
+      if (state !== "ready") {
+        const errors = { starting: "Snapgent is still starting in this chat. Wait until Start session finishes.", not_started: "Start a Snapgent session in a new browser chat first.", busy: "The chat is still working on a reply. Wait for it to finish or press Stop in the browser.", settling: "The previous message is still settling. Retrying shortly may help." };
+        sendResponse({ ok: false, kind: state === "settling" ? "transient" : state, error: errors[state] });
+        return;
+      }
+      terminalRequest = msg.requestId;
+      sendResponse({ ok: true });
+      void (async () => {
+        try {
+          A.userStopped = false;
+          const base = await submitAndGetBase(msg.text, undefined, { requireSent: true });
+          terminalEmit("accepted", { provider: P.displayName });
+          await agentLoop(base);
+        } catch (error) {
+          terminalEmit("error", String(error));
+          terminalRequest = null;
+        }
+      })();
+    },
   });
 
   // Hydrate the persisted re-statement budget for this conversation up front, so
