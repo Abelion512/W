@@ -364,13 +364,17 @@ const ZSProvider = (() => {
     return getEditor() ? null : "The Ptero input box is not available.";
   }
   const isTooLongMsg = (text) => RE.tooLong.test(text || "");
-  // Rudder/Ptero: every send waits a random 5-15s timer; limit/burst → same
-  // 5-15s pause → auto-continue. Marker only: 10000 = not genuine, 0 = genuine.
+  // Hourly quota: wait until the next hour (uncapped; core sleeps it in 5-15s chunks).
+  // Generic busy: 10000 marker only; 0 = genuine too-long, core must not retry.
   const HOURLY_RE = /hourly\s+limit|token\s+limit/i;
   const hasHourlyLimit = (text) => HOURLY_RE.test(text || "") ||
     (/per hour/i.test(text || "") && /1,000,000/.test(text || ""));
   const retryAfterMs = (text, attempt) => {
-    if (hasHourlyLimit(text)) return 10000;
+    if (hasHourlyLimit(text)) {
+      const intoHour = Date.now() % 3600000;
+      const untilNextHour = intoHour === 0 ? 1000 : 3600000 - intoHour + 1000;
+      return untilNextHour;
+    }
     if (/per hour|1,000,000/i.test(text || "")) return 0;
     if (RE.busy.test(text || "") &&
         !/conversation[\s\S]{0,30}(too long|limit)|context[\s\S]{0,20}limit|message is[\s\S]{0,40}characters/i.test(text || "")) {

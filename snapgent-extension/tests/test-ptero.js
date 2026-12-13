@@ -387,20 +387,17 @@ const ok = (name, cond, detail) => {
   ok("isTooLongMsg matches Ptero context/hourly limit notices",
     P.isTooLongMsg("Hourly token limit reached (1,000,000 tokens per hour)") &&
     P.isTooLongMsg("Conversation is too long for context limit"));
-  ok("retryAfterMs for the hourly notice is a 10s marker (core replaces with 5-15s pause)",
-    P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).") === 10000,
-    P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour)."));
   {
-    // Pinned clock: the marker no longer depends on the reset distance.
+    // Pinned clock: hourly waits until the next hour, uncapped, at every attempt.
     const realNow = Date.now;
     const hourStart = Math.floor(realNow() / 3600000) * 3600000;
-    Date.now = () => hourStart + 600000;
+    Date.now = () => hourStart + 600000; // 10 min into the hour
     const a1 = P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 1);
     const a2 = P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 2);
     const a9 = P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 9);
     Date.now = realNow;
-    ok("retryAfterMs hourly is 10000 at every attempt (no ramp)",
-      a1 === 10000 && a2 === 10000 && a9 === 10000, { a1, a2, a9 });
+    ok("retryAfterMs hourly is ~3000000 (untilNextHour) at every attempt at hour+10min",
+      Math.abs(a1 - 3000000) <= 2000 && a2 === a1 && a9 === a1, { a1, a2, a9 });
   }
   ok("retryAfterMs returns 0 for non-limit text (no wait injected)",
     P.retryAfterMs("Conversation is too long for context limit") === 0 &&
@@ -432,8 +429,8 @@ const ok = (name, cond, detail) => {
     Date.now = () => hourStart + 3600000 - 120000;
     const aligned = P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 1);
     Date.now = realNow;
-    ok("retryAfterMs hourly stays 10000 near the hour boundary (no reset-aligned wait)",
-      aligned === 10000, aligned);
+    ok("retryAfterMs hourly is ~120000 (untilNextHour) 2min before the hour",
+      Math.abs(aligned - 120000) <= 2000, aligned);
   }
 }
 

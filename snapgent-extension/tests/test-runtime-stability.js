@@ -500,25 +500,35 @@ function testUnloadWiringInMain() {
   check("main.js respects provider retryAfterMs 0 as not retryable",
     /hasOwnFn/.test(mainSource) &&
     /hasOwnFn && own === 0\) return 0;/.test(mainSource));
-  check("main.js Rudder+Ptero reactive pause is 5-15s with no spend/ramp clamp",
-    /if \(SHORT_RAMP_IDS\.has\(P\.id\)\) return 5000 \+ Math\.random\(\) \* 10000;/.test(mainSource) &&
-    (mainSource.match(/5000 \+ Math\.random\(\) \* 10000/g) || []).length === 3 &&
+  check("main.js Rudder+Ptero limit wait is max(provider, stated uncapped), no spend/ramp/fail-fast clamp",
+    /const statedRaw = ZS\.parseRetryAfterMs\(detail, Infinity\), D = Math\.max\(own > 0 \? own : 0, statedRaw\);/.test(mainSource) &&
+    /return D === 0 \? 0 : D;/.test(mainSource) &&
     !/LIMIT_WAIT_CAP_MS - limitWaitSpentMs/.test(mainSource) &&
-    !/rampWaitMs|statedRaw/.test(mainSource));
+    !/limitWaitSpentMs|rampWaitMs/.test(mainSource) &&
+    !/statedRaw\s*>/.test(mainSource));
   check("main.js clamps non-ramp own wait to the limit cap",
     /if \(own > 0\) return Math\.min\(own, LIMIT_WAIT_CAP_MS\);/.test(mainSource));
-  check("main.js limit sleep is chunked, stop-responsive, and watchdog-shielded",
+  check("main.js limit sleepChunks waits the total in 5-15s chunks, stop-responsive, watchdog-shielded",
+    /const sleepChunks = async \(ms\) => \{ let left = ms; while \(!A\.stop && left > 0\) \{ let step = Math\.min\(left, 5000 \+ Math\.random\(\) \* 10000\); if \(step < 5000\) step = 5000; await sleepLimit\(step\); left -= step; \} \};/.test(mainSource) &&
+    (mainSource.match(/const sleepChunks =/g) || []).length === 2 &&
+    (mainSource.match(/await sleepChunks\(waitMs\);/g) || []).length === 2 &&
+    (mainSource.match(/await sleepChunks\(D\);/g) || []).length === 1 &&
+    (mainSource.match(/countdownMs: waitMs/g) || []).length === 2 &&
+    !/await sleepLimit\(waitMs\);/.test(mainSource) &&
     /const sleepLimit = async \(ms\) => \{ _wdSig = "limit-sleep";/.test(mainSource) &&
-    (mainSource.match(/await sleepLimit\(waitMs\);/g) || []).length === 3 &&
     /Date\.now\(\) < _limitSleepUntil/.test(mainSource));
   const bootAt = mainSource.indexOf("let startRes = await waitForResponse(base);");
-  const bootRegion = bootAt >= 0 ? mainSource.slice(bootAt, bootAt + 1200) : "";
-  check("main.js bootstrap pause-continues on Rudder+Ptero limit (5-15s sleepLimit, same prompt, retryAfterMs>0 only)",
+  const bootRegion = bootAt >= 0 ? mainSource.slice(bootAt, bootAt + 1400) : "";
+  check("main.js bootstrap waits provider/stated total in 5-15s chunks, same prompt, retryAfterMs>0 only",
     bootAt >= 0 &&
     bootRegion.includes('while (SHORT_RAMP_IDS.has(P.id) && !A.stop && alive() && (startRes.kind === "context_limit" || startRes.kind === "too_long")') &&
     bootRegion.includes('Number(P.retryAfterMs(startRes.text || startRes.detail || "", 1)) > 0') &&
-    bootRegion.includes("const waitMs = 5000 + Math.random() * 10000;") &&
-    bootRegion.includes("await sleepLimit(waitMs);") &&
+    bootRegion.includes("const D = Math.max(") &&
+    bootRegion.includes('Number(P.retryAfterMs(text, 1)) || 0') &&
+    bootRegion.includes("ZS.parseRetryAfterMs(text, Infinity)") &&
+    bootRegion.includes("countdownMs: D") &&
+    bootRegion.includes("await sleepChunks(D);") &&
+    !bootRegion.includes("await sleepLimit(waitMs);") &&
     bootRegion.includes("base = await submitAndGetBase(prompt);") &&
     bootRegion.includes("startRes = await waitForResponse(base);") &&
     bootRegion.includes('ui.banner("limit", `${P.displayName} rate limited`'));
