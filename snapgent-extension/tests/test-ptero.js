@@ -387,13 +387,11 @@ const ok = (name, cond, detail) => {
   ok("isTooLongMsg matches Ptero context/hourly limit notices",
     P.isTooLongMsg("Hourly token limit reached (1,000,000 tokens per hour)") &&
     P.isTooLongMsg("Conversation is too long for context limit"));
-  ok("retryAfterMs for the hourly notice is capped at 5 min, never the full hour",
-    P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).") > 0 &&
-    P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).") <= 5 * 60 * 1000,
+  ok("retryAfterMs for the hourly notice is a 10s marker (core replaces with 5-15s pause)",
+    P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).") === 10000,
     P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour)."));
   {
-    // Pin the clock 10 min into the hour so the reset is outside the cap and
-    // the ramp (not the reset-aligned wait) is what is measured here.
+    // Pinned clock: the marker no longer depends on the reset distance.
     const realNow = Date.now;
     const hourStart = Math.floor(realNow() / 3600000) * 3600000;
     Date.now = () => hourStart + 600000;
@@ -401,16 +399,16 @@ const ok = (name, cond, detail) => {
     const a2 = P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 2);
     const a9 = P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 9);
     Date.now = realNow;
-    ok("retryAfterMs starts in seconds and grows with the attempt (ramps, no long hang)",
-      a1 <= 30000 && a2 >= a1 && a9 <= 5 * 60 * 1000, { a1, a2, a9 });
+    ok("retryAfterMs hourly is 10000 at every attempt (no ramp)",
+      a1 === 10000 && a2 === 10000 && a9 === 10000, { a1, a2, a9 });
   }
   ok("retryAfterMs returns 0 for non-limit text (no wait injected)",
     P.retryAfterMs("Conversation is too long for context limit") === 0 &&
     P.hasHourlyLimit("Hourly token limit reached") === true &&
     P.hasHourlyLimit("Conversation is too long for context limit") === false);
-  ok("retryAfterMs ramps generic busy notices (3s, 12s) unless genuine too-long",
-    P.retryAfterMs("Ptero a bit busy, please try again", 1) === 3000 &&
-    P.retryAfterMs("Ptero a bit busy, please try again", 2) === 12000 &&
+  ok("retryAfterMs returns 10000 for generic busy notices unless genuine too-long",
+    P.retryAfterMs("Ptero a bit busy, please try again", 1) === 10000 &&
+    P.retryAfterMs("Ptero a bit busy, please try again", 2) === 10000 &&
     P.retryAfterMs("Conversation is too long for context limit", 1) === 0 &&
     P.retryAfterMs("Conversation too long, please try again", 1) === 0,
     { a1: P.retryAfterMs("Ptero a bit busy, please try again", 1),
@@ -434,8 +432,8 @@ const ok = (name, cond, detail) => {
     Date.now = () => hourStart + 3600000 - 120000;
     const aligned = P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 1);
     Date.now = realNow;
-    ok("retryAfterMs hourly waits until the reset when it is within the cap",
-      Math.abs(aligned - 120000) <= 2000, aligned);
+    ok("retryAfterMs hourly stays 10000 near the hour boundary (no reset-aligned wait)",
+      aligned === 10000, aligned);
   }
 }
 

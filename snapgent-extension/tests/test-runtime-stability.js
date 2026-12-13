@@ -490,34 +490,32 @@ function testUnloadWiringInMain() {
   check("popup clears its poll on pagehide",
     /const refreshTimer = setInterval\(refresh, 2000\)/.test(popupSource) &&
     /window\.addEventListener\("pagehide", \(\) => clearInterval\(refreshTimer\), \{ once: true \}\)/.test(popupSource));
-  check("main.js gives short-ramp providers a larger per-incident retry budget",
-    /MAX_SHORT_RAMP_RETRIES = 4/.test(mainSource) &&
-    /SHORT_RAMP_IDS\.has\(P\.id\) \? MAX_SHORT_RAMP_RETRIES : MAX_LIMIT_RETRIES/.test(mainSource) &&
+  check("main.js gives Rudder+Ptero unlimited limit retries (auto-continue)",
+    /SHORT_RAMP_IDS\.has\(P\.id\) \? Infinity : MAX_LIMIT_RETRIES/.test(mainSource) &&
+    !/MAX_SHORT_RAMP/.test(mainSource) &&
     (mainSource.match(/limitRetries < maxLimitRetries\(\)/g) || []).length === 2);
   check("main.js resets limit budget after a successful turn",
-    /truncCount = 0;\s*emptyCount = 0;\s*limitRetries = 0;\s*limitWaitSpentMs = 0;/.test(mainSource));
+    /truncCount = 0;\s*emptyCount = 0;\s*limitRetries = 0;/.test(mainSource) &&
+    !/limitWaitSpentMs/.test(mainSource));
   check("main.js respects provider retryAfterMs 0 as not retryable",
     /hasOwnFn/.test(mainSource) &&
     /hasOwnFn && own === 0\) return 0;/.test(mainSource));
-  check("main.js short-ramp wait floors at stated time within remaining cap, fails fast beyond it",
-    /const statedRaw = ZS\.parseRetryAfterMs\(detail, Infinity\);/.test(mainSource) &&
-    /const remaining = LIMIT_WAIT_CAP_MS - limitWaitSpentMs;/.test(mainSource) &&
-    /if \(statedRaw > remaining\) return 0;/.test(mainSource) &&
-    /Math\.max\(own > 0 \? own : rampWaitMs\(limitRetries \+ 1\), statedRaw\)/.test(mainSource) &&
-    /const wait = Math\.min\(wanted, remaining\);/.test(mainSource));
+  check("main.js Rudder+Ptero reactive pause is 5-15s with no spend/ramp clamp",
+    /if \(SHORT_RAMP_IDS\.has\(P\.id\)\) return 5000 \+ Math\.random\(\) \* 10000;/.test(mainSource) &&
+    (mainSource.match(/5000 \+ Math\.random\(\) \* 10000/g) || []).length === 2 &&
+    !/LIMIT_WAIT_CAP_MS - limitWaitSpentMs/.test(mainSource) &&
+    !/rampWaitMs|statedRaw/.test(mainSource));
   check("main.js clamps non-ramp own wait to the limit cap",
     /if \(own > 0\) return Math\.min\(own, LIMIT_WAIT_CAP_MS\);/.test(mainSource));
   check("main.js limit sleep is chunked, stop-responsive, and watchdog-shielded",
     /const sleepLimit = async \(ms\) => \{ _wdSig = "limit-sleep";/.test(mainSource) &&
-    (mainSource.match(/await sleepLimit\(waitMs \+ 500\);/g) || []).length === 2 &&
+    (mainSource.match(/await sleepLimit\(waitMs\);/g) || []).length === 2 &&
     /Date\.now\(\) < _limitSleepUntil/.test(mainSource));
   check("main.js paces Rudder+Ptero sends 5-15s randomized in the submit path",
-    /let lastSendAt = 0;/.test(mainSource) &&
+    !/lastSendAt/.test(mainSource) &&
     /async function jitterBeforeSend\(\) \{\s*if \(SHORT_RAMP_IDS\.has\(P\.id\)\)/.test(mainSource) &&
-    /5000 \+ Math\.random\(\) \* 10000 - \(Date\.now\(\) - lastSendAt\)/.test(mainSource) &&
-    /if \(lastSendAt && waitMs > 0 && !A\.stop\)/.test(mainSource) &&
-    /Math\.min\(1000, end - Date\.now\(\)\)/.test(mainSource) &&
-    /if \(!A\.stop\) lastSendAt = Date\.now\(\); return;/.test(mainSource) &&
+    /const waitMs = 5000 \+ Math\.random\(\) \* 10000;/.test(mainSource) &&
+    /while \(!A\.stop && Date\.now\(\) < end\) await sleep\(Math\.min\(1000, end - Date\.now\(\)\)\);/.test(mainSource) &&
     /await jitterBeforeSend\(\);[\s\S]{0,200}P\.typeAndSend\(/.test(domEngineSource) &&
     /P\.id === "deepseek" \? \[1500, 4000\] : SEND_JITTER_MS/.test(mainSource));
 }

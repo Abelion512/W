@@ -409,13 +409,13 @@ function ok(name, condition, detail = "") {
   ok("server character-limit text is classified as too long",
     P.isTooLongMsg("This message is 5,001 characters; the limit is 4,000. Shorten it, or send it in parts."));
 
-  // Rudder chat is unlimited: a transient limit-shaped notice gets a short,
-  // ramping settle (seconds first, never over 5 min) so the core retries
-  // instead of ending the task. A genuine too-long/char-cap notice gets 0.
-  ok("retryAfterMs ramps from seconds on a transient limit notice",
-    P.retryAfterMs("Too many requests, please try again") === 3000 &&
-    P.retryAfterMs("Too many requests, please try again", 2) === 12000 &&
-    P.retryAfterMs("Too many requests, please try again", 9) <= 5 * 60 * 1000,
+  // Rudder chat is unlimited: a transient limit-shaped notice is a 10s
+  // marker so the core pauses 5-15s and auto-continues instead of ending
+  // the task. A genuine too-long/char-cap notice gets 0.
+  ok("retryAfterMs returns 10000 on a transient limit notice at any attempt",
+    P.retryAfterMs("Too many requests, please try again") === 10000 &&
+    P.retryAfterMs("Too many requests, please try again", 2) === 10000 &&
+    P.retryAfterMs("Too many requests, please try again", 9) === 10000,
     { a1: P.retryAfterMs("Too many requests, please try again"), a2: P.retryAfterMs("Too many requests, please try again", 2) });
   ok("retryAfterMs returns 0 for genuine too-long/char-cap notices",
     P.retryAfterMs("Conversation too long. Start a new chat.") === 0 &&

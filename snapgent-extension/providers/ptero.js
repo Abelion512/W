@@ -364,32 +364,17 @@ const ZSProvider = (() => {
     return getEditor() ? null : "The Ptero input box is not available.";
   }
   const isTooLongMsg = (text) => RE.tooLong.test(text || "");
-  // The core ramps the wait (seconds first, capped at 5 min total across
-  // retries) for Rudder+Ptero. Ptero's bucket frees at the next clock hour:
-  // when the reset is within RETRY_MAX_MS, retry exactly at the reset (the
-  // core clamps to its remaining spend); otherwise retryAfterMs grows with
-  // the attempt (~10s, ~40s, ...) toward the core's 5-min ceiling, so it
-  // can never sleep out the whole hour.
-  // Generic busy notices (not hourly, not a genuine context-too-long) get a
-  // short settle ramp instead: attempt 1 ~3s, attempt 2 ~12s, growing x4.
-  const RETRY_BASE_MS = 10000;
-  const RETRY_MAX_MS = 5 * 60 * 1000;
+  // Rudder/Ptero: every send waits a random 5-15s timer; limit/burst → same
+  // 5-15s pause → auto-continue. Marker only: 10000 = not genuine, 0 = genuine.
   const HOURLY_RE = /hourly\s+limit|token\s+limit/i;
   const hasHourlyLimit = (text) => HOURLY_RE.test(text || "") ||
     (/per hour/i.test(text || "") && /1,000,000/.test(text || ""));
   const retryAfterMs = (text, attempt) => {
-    const n = Math.max(1, Number(attempt) || 1);
-    if (hasHourlyLimit(text)) {
-      const ramp = RETRY_BASE_MS * Math.pow(4, n - 1);
-      const intoHour = Date.now() % 3600000;
-      const untilNextHour = intoHour === 0 ? 1000 : 3600000 - intoHour + 1000;
-      if (untilNextHour <= RETRY_MAX_MS) return untilNextHour;
-      return Math.min(ramp, untilNextHour, RETRY_MAX_MS);
-    }
+    if (hasHourlyLimit(text)) return 10000;
     if (/per hour|1,000,000/i.test(text || "")) return 0;
     if (RE.busy.test(text || "") &&
         !/conversation[\s\S]{0,30}(too long|limit)|context[\s\S]{0,20}limit|message is[\s\S]{0,40}characters/i.test(text || "")) {
-      return Math.min(3000 * Math.pow(4, n - 1), RETRY_MAX_MS);
+      return 10000;
     }
     return 0;
   };

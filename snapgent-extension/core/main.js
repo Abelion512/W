@@ -33,14 +33,16 @@
   // ── Send pacing ──────────────────────────────────────────────────────────
   // Back-to-back sends land at near-identical intervals, which reads as a loop.
   // Vary each wait. Longer window on DeepSeek: that account was flagged.
-  // Rudder+Ptero: gentle randomized 5-15s pacing, primary anti-burst (not abolition).
+  // Rudder/Ptero: every send waits a random 5-15s timer; limit/burst notice →
+  // same 5-15s pause → auto-continue while work remains (burst = RPM, e.g. 60/min).
   const SEND_JITTER_MS = [400, 1400]; // [min, max] ms, randomized per send
-  const SHORT_RAMP_IDS = new Set(["rudder", "ptero"]); let lastSendAt = 0;
+  const SHORT_RAMP_IDS = new Set(["rudder", "ptero"]);
   async function jitterBeforeSend() {
     if (SHORT_RAMP_IDS.has(P.id)) {
-      const waitMs = 5000 + Math.random() * 10000 - (Date.now() - lastSendAt);
-      if (lastSendAt && waitMs > 0 && !A.stop) { const end = Date.now() + waitMs; while (!A.stop && Date.now() < end) await sleep(Math.min(1000, end - Date.now())); }
-      if (!A.stop) lastSendAt = Date.now(); return;
+      const waitMs = 5000 + Math.random() * 10000;
+      const end = Date.now() + waitMs;
+      while (!A.stop && Date.now() < end) await sleep(Math.min(1000, end - Date.now()));
+      return;
     }
     const [lo, hi] = P.id === "deepseek" ? [1500, 4000] : SEND_JITTER_MS;
     return sleep(lo + Math.random() * (hi - lo));
@@ -964,26 +966,18 @@
     const MAX_EMPTY = 2;
     // Re-send command list after this many tool calls (kept high: context bloat).
     const REMIND_TOOLS_EVERY = 20;
-    // Rate limit: 5-min per-incident total cap is a hard lock for Rudder+Ptero;
-    // a stated reset beyond the remaining cap fails fast, no futile submit.
-    const MAX_LIMIT_RETRIES = 2, MAX_SHORT_RAMP_RETRIES = 4;
+    // Rudder/Ptero: every send waits a random 5-15s timer; limit/burst notice →
+    // same 5-15s pause → auto-continue while work remains (burst = RPM, e.g. 60/min).
+    const MAX_LIMIT_RETRIES = 2;
     const LIMIT_WAIT_CAP_MS = 5 * 60 * 1000;
-    const maxLimitRetries = () => SHORT_RAMP_IDS.has(P.id) ? MAX_SHORT_RAMP_RETRIES : MAX_LIMIT_RETRIES;
+    const maxLimitRetries = () => SHORT_RAMP_IDS.has(P.id) ? Infinity : MAX_LIMIT_RETRIES;
     let limitRetries = 0;
-    let limitWaitSpentMs = 0;
-    const rampWaitMs = (attempt) => Math.min(2000 * Math.pow(4, attempt - 1), LIMIT_WAIT_CAP_MS);
     const limitWaitMs = (detail) => {
       let own = 0;
       const hasOwnFn = typeof P.retryAfterMs === "function";
       if (hasOwnFn) own = Number(P.retryAfterMs(detail, limitRetries + 1)) || 0;
       if (hasOwnFn && own === 0) return 0;
-      if (SHORT_RAMP_IDS.has(P.id)) {
-        const statedRaw = ZS.parseRetryAfterMs(detail, Infinity);
-        const remaining = LIMIT_WAIT_CAP_MS - limitWaitSpentMs;
-        if (statedRaw > remaining) return 0;
-        const wanted = Math.max(own > 0 ? own : rampWaitMs(limitRetries + 1), statedRaw);
-        const wait = Math.min(wanted, remaining); return wait > 0 ? wait : 0;
-      }
+      if (SHORT_RAMP_IDS.has(P.id)) return 5000 + Math.random() * 10000;
       if (own > 0) return Math.min(own, LIMIT_WAIT_CAP_MS);
       const stated = ZS.parseRetryAfterMs(detail);
       return stated > 0 ? stated : 0;
@@ -1060,10 +1054,9 @@
           const waitMs = limitWaitMs(detail);
           if (waitMs && limitRetries < maxLimitRetries() && !A.stop) {
             limitRetries++;
-            limitWaitSpentMs += waitMs;
             diag("loop.limitRetry", { attempt: limitRetries, waitMs });
             ui.banner("limit", `${P.displayName} rate limited`, detail, { countdownMs: waitMs });
-            await sleepLimit(waitMs + 500);
+            await sleepLimit(waitMs);
             if (A.stop) break;
             // The limit notice consumed the pending turn; nudge the model to
             // resume from the tool result it already has. Do NOT pass `base`
@@ -1084,10 +1077,9 @@
           const waitMs = limitWaitMs(res.text || res.detail || "");
           if (waitMs && limitRetries < maxLimitRetries() && !A.stop) {
             limitRetries++;
-            limitWaitSpentMs += waitMs;
             diag("loop.limitRetry", { attempt: limitRetries, waitMs, via: "too_long" });
             ui.banner("limit", `${P.displayName} rate limited`, `Limit - retrying in ${waitMs < 60000 ? Math.max(1, Math.round(waitMs / 1000)) + "s" : Math.max(1, Math.round(waitMs / 60000)) + " min"}.`, { countdownMs: waitMs });
-            await sleepLimit(waitMs + 500);
+            await sleepLimit(waitMs);
             if (A.stop) break;
             base = await submitAndGetBase(ZS.FEEDBACK.limitRetry);
             continue;
@@ -1164,7 +1156,7 @@
           break;
         }
         truncCount = 0; emptyCount = 0;
-        limitRetries = 0; limitWaitSpentMs = 0;
+        limitRetries = 0;
 
         if (res.kind === "parse_error") {
           // The command turn ended in a parse error - it NEVER ran. Paint its chip
@@ -3394,7 +3386,7 @@
     clearTimeout(_sysResendTimer);
     if (!sysResendDue() || !A.started || A.running || A.starting || A.injecting) return;
     if (document.hidden || A.userStopped) return;
-    const wait = Math.max(500, SYS_FALLBACK_IDLE_MS - (Date.now() - (A.lastGenAt || 0)));
+    const wait = Math.min(15000, Math.max(5000, SYS_FALLBACK_IDLE_MS - (Date.now() - (A.lastGenAt || 0))));
     _sysResendTimer = setTimeout(async () => {
       _sysResendTimer = null;
       if (!sysResendDue()) return;
