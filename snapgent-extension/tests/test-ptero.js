@@ -405,9 +405,11 @@ const ok = (name, cond, detail) => {
   ok("retryAfterMs ramps generic busy notices (3s, 12s) unless genuine too-long",
     P.retryAfterMs("Ptero a bit busy, please try again", 1) === 3000 &&
     P.retryAfterMs("Ptero a bit busy, please try again", 2) === 12000 &&
-    P.retryAfterMs("Conversation is too long for context limit", 1) === 0,
+    P.retryAfterMs("Conversation is too long for context limit", 1) === 0 &&
+    P.retryAfterMs("Conversation too long, please try again", 1) === 0,
     { a1: P.retryAfterMs("Ptero a bit busy, please try again", 1),
-      a2: P.retryAfterMs("Ptero a bit busy, please try again", 2) });
+      a2: P.retryAfterMs("Ptero a bit busy, please try again", 2),
+      busyTooLong: P.retryAfterMs("Conversation too long, please try again", 1) });
 }
 
 // 6. promptExtra reminds model to keep JSON blocks compact (<12 lines) and avoid built-in actions

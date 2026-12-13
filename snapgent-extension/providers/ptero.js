@@ -386,7 +386,7 @@ const ZSProvider = (() => {
       return Math.min(ramp, untilNextHour, RETRY_MAX_MS);
     }
     if (RE.busy.test(text || "") &&
-        !/conversation.{0,30}(too long|limit)|context.{0,20}limit/i.test(text || "")) {
+        !/conversation[\s\S]{0,30}(too long|limit)|context[\s\S]{0,20}limit/i.test(text || "")) {
       return Math.min(3000 * Math.pow(4, n - 1), RETRY_MAX_MS);
     }
     return 0;
