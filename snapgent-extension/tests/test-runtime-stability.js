@@ -489,6 +489,14 @@ function testUnloadWiringInMain() {
   check("popup clears its poll on pagehide",
     /const refreshTimer = setInterval\(refresh, 2000\)/.test(popupSource) &&
     /window\.addEventListener\("pagehide", \(\) => clearInterval\(refreshTimer\), \{ once: true \}\)/.test(popupSource));
+  check("main.js gives short-ramp providers a larger per-incident retry budget",
+    /MAX_SHORT_RAMP_RETRIES = 4/.test(mainSource) &&
+    /limitRetries < maxLimitRetries\(\)/.test(mainSource));
+  check("main.js resets limit budget after a successful turn",
+    /truncCount = 0;\s*emptyCount = 0;\s*limitRetries = 0;\s*limitWaitSpentMs = 0;/.test(mainSource));
+  check("main.js respects provider retryAfterMs 0 as not retryable",
+    /hasOwnFn/.test(mainSource) &&
+    /hasOwnFn && own === 0\) return 0;/.test(mainSource));
 }
 
 // ── Area 4: malformed and oversized bridge frames ──────────────────────────

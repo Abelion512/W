@@ -371,17 +371,25 @@ const ZSProvider = (() => {
   // the attempt the core passes in: attempt 1 = ~10s, attempt 2 = ~40s,
   // then it keeps doubling toward the core's 5-min ceiling. The core also
   // clamps whatever we return, so this can never sleep out the whole hour.
+  // Generic busy notices (not hourly, not a genuine context-too-long) get a
+  // short settle ramp instead: attempt 1 ~3s, attempt 2 ~12s, growing x4.
   const RETRY_BASE_MS = 10000;
   const RETRY_MAX_MS = 5 * 60 * 1000;
   const HOURLY_RE = /hourly limit|token limit|per hour|1,000,000/i;
   const hasHourlyLimit = (text) => HOURLY_RE.test(text || "");
   const retryAfterMs = (text, attempt) => {
-    if (!hasHourlyLimit(text)) return 0;
     const n = Math.max(1, Number(attempt) || 1);
-    const ramp = RETRY_BASE_MS * Math.pow(4, n - 1);
-    const intoHour = Date.now() % 3600000;
-    const untilNextHour = intoHour === 0 ? 1000 : 3600000 - intoHour + 1000;
-    return Math.min(ramp, untilNextHour, RETRY_MAX_MS);
+    if (hasHourlyLimit(text)) {
+      const ramp = RETRY_BASE_MS * Math.pow(4, n - 1);
+      const intoHour = Date.now() % 3600000;
+      const untilNextHour = intoHour === 0 ? 1000 : 3600000 - intoHour + 1000;
+      return Math.min(ramp, untilNextHour, RETRY_MAX_MS);
+    }
+    if (RE.busy.test(text || "") &&
+        !/conversation.{0,30}(too long|limit)|context.{0,20}limit/i.test(text || "")) {
+      return Math.min(3000 * Math.pow(4, n - 1), RETRY_MAX_MS);
+    }
+    return 0;
   };
   const isBusyMsg = (text) => RE.busy.test(text || "");
   const conversationKey = () => {

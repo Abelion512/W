@@ -963,24 +963,24 @@
     // A site rate limit is retryable after a SHORT capped wait. Cap it so a
     // stuck provider cannot keep the loop alive forever - and so the loop
     // never sleeps out a full hourly window (tens of minutes) in one go.
-    // Rudder + Ptero get a gentle ramp instead: the first retry waits only
-    // seconds, later retries grow, and NO single wait (nor the total across
-    // retries) ever exceeds 5 min. A provider may declare its own wait
-    // (Ptero hourly) via retryAfterMs(detail, attempt) - the core still
-    // clamps it to the same ramp, so hits against a closed bucket stay
-    // seconds-to-minutes apart, never a burst and never a long hang.
-    // The 2-retry cap bounds the total spam against a closed bucket.
-    const MAX_LIMIT_RETRIES = 2;
+    // Rudder + Ptero get a gentle ramp instead: first retry waits seconds,
+    // later retries grow, and NO single wait (nor total) exceeds 5 min. A
+    // provider may declare its own wait (Ptero hourly) via retryAfterMs -
+    // the core still clamps it to the same ramp. Budget is per-incident,
+    // not lifetime (reset on success): Rudder+Ptero 4 retries, others 2.
+    // A provider retryAfterMs of 0 means "not retryable" - end immediately.
+    const MAX_LIMIT_RETRIES = 2, MAX_SHORT_RAMP_RETRIES = 4;
     const LIMIT_WAIT_CAP_MS = 5 * 60 * 1000;
     const SHORT_RAMP_IDS = new Set(["rudder", "ptero"]);
+    const maxLimitRetries = () => SHORT_RAMP_IDS.has(P.id) ? MAX_SHORT_RAMP_RETRIES : MAX_LIMIT_RETRIES;
     let limitRetries = 0;
     let limitWaitSpentMs = 0;
     const rampWaitMs = (attempt) => Math.min(2000 * Math.pow(4, attempt - 1), LIMIT_WAIT_CAP_MS);
     const limitWaitMs = (detail) => {
       let own = 0;
-      if (typeof P.retryAfterMs === "function") {
-        own = Number(P.retryAfterMs(detail, limitRetries + 1)) || 0;
-      }
+      const hasOwnFn = typeof P.retryAfterMs === "function";
+      if (hasOwnFn) own = Number(P.retryAfterMs(detail, limitRetries + 1)) || 0;
+      if (hasOwnFn && own === 0) return 0;
       if (SHORT_RAMP_IDS.has(P.id)) {
         const wanted = own > 0 ? own : rampWaitMs(limitRetries + 1);
         const wait = Math.min(wanted, LIMIT_WAIT_CAP_MS - limitWaitSpentMs);
@@ -1058,7 +1058,7 @@
         if (res.kind === "context_limit") {
           const detail = res.detail || `${P.displayName} reached its context limit.`;
           const waitMs = limitWaitMs(detail);
-          if (waitMs && limitRetries < MAX_LIMIT_RETRIES && !A.stop) {
+          if (waitMs && limitRetries < maxLimitRetries() && !A.stop) {
             limitRetries++;
             limitWaitSpentMs += waitMs;
             diag("loop.limitRetry", { attempt: limitRetries, waitMs });
@@ -1082,7 +1082,7 @@
           // is retryable: wait for the reset instead of ending the task.
           // A genuine "conversation too long" still ends immediately.
           const waitMs = limitWaitMs(res.text || res.detail || "");
-          if (waitMs && limitRetries < MAX_LIMIT_RETRIES && !A.stop) {
+          if (waitMs && limitRetries < maxLimitRetries() && !A.stop) {
             limitRetries++;
             limitWaitSpentMs += waitMs;
             diag("loop.limitRetry", { attempt: limitRetries, waitMs, via: "too_long" });
@@ -1163,8 +1163,8 @@
             "Too long. Try shorter.");
           break;
         }
-        truncCount = 0;
-        emptyCount = 0;
+        truncCount = 0; emptyCount = 0;
+        limitRetries = 0; limitWaitSpentMs = 0;
 
         if (res.kind === "parse_error") {
           // The command turn ended in a parse error - it NEVER ran. Paint its chip
