@@ -469,6 +469,7 @@ function testUiTeardownAndReinit() {
 
 function testUnloadWiringInMain() {
   const mainSource = read("core/main.js");
+  const domEngineSource = read("core/dom-engine.js");
   const popupSource = read("popup.js");
   check("main.js has one guarded unload teardown",
     /let tornDown = false;/.test(mainSource) &&
@@ -491,20 +492,34 @@ function testUnloadWiringInMain() {
     /window\.addEventListener\("pagehide", \(\) => clearInterval\(refreshTimer\), \{ once: true \}\)/.test(popupSource));
   check("main.js gives short-ramp providers a larger per-incident retry budget",
     /MAX_SHORT_RAMP_RETRIES = 4/.test(mainSource) &&
+    /SHORT_RAMP_IDS\.has\(P\.id\) \? MAX_SHORT_RAMP_RETRIES : MAX_LIMIT_RETRIES/.test(mainSource) &&
     (mainSource.match(/limitRetries < maxLimitRetries\(\)/g) || []).length === 2);
   check("main.js resets limit budget after a successful turn",
     /truncCount = 0;\s*emptyCount = 0;\s*limitRetries = 0;\s*limitWaitSpentMs = 0;/.test(mainSource));
   check("main.js respects provider retryAfterMs 0 as not retryable",
     /hasOwnFn/.test(mainSource) &&
     /hasOwnFn && own === 0\) return 0;/.test(mainSource));
-  check("main.js short-ramp limit wait floors at the stated site time",
-    /Math\.max\(own > 0 \? own : rampWaitMs\(limitRetries \+ 1\), ZS\.parseRetryAfterMs\(detail\)\)/.test(mainSource));
+  check("main.js short-ramp wait floors at stated time within remaining cap, fails fast beyond it",
+    /const statedRaw = ZS\.parseRetryAfterMs\(detail, Infinity\);/.test(mainSource) &&
+    /const remaining = LIMIT_WAIT_CAP_MS - limitWaitSpentMs;/.test(mainSource) &&
+    /if \(statedRaw > remaining\) return 0;/.test(mainSource) &&
+    /Math\.max\(own > 0 \? own : rampWaitMs\(limitRetries \+ 1\), statedRaw\)/.test(mainSource) &&
+    /const wait = Math\.min\(wanted, remaining\);/.test(mainSource));
   check("main.js clamps non-ramp own wait to the limit cap",
     /if \(own > 0\) return Math\.min\(own, LIMIT_WAIT_CAP_MS\);/.test(mainSource));
   check("main.js limit sleep is chunked, stop-responsive, and watchdog-shielded",
     /const sleepLimit = async \(ms\) => \{ _wdSig = "limit-sleep";/.test(mainSource) &&
     (mainSource.match(/await sleepLimit\(waitMs \+ 500\);/g) || []).length === 2 &&
     /Date\.now\(\) < _limitSleepUntil/.test(mainSource));
+  check("main.js paces Rudder+Ptero sends 5-15s randomized in the submit path",
+    /let lastSendAt = 0;/.test(mainSource) &&
+    /async function jitterBeforeSend\(\) \{\s*if \(SHORT_RAMP_IDS\.has\(P\.id\)\)/.test(mainSource) &&
+    /5000 \+ Math\.random\(\) \* 10000 - \(Date\.now\(\) - lastSendAt\)/.test(mainSource) &&
+    /if \(lastSendAt && waitMs > 0 && !A\.stop\)/.test(mainSource) &&
+    /Math\.min\(1000, end - Date\.now\(\)\)/.test(mainSource) &&
+    /if \(!A\.stop\) lastSendAt = Date\.now\(\); return;/.test(mainSource) &&
+    /await jitterBeforeSend\(\);[\s\S]{0,200}P\.typeAndSend\(/.test(domEngineSource) &&
+    /P\.id === "deepseek" \? \[1500, 4000\] : SEND_JITTER_MS/.test(mainSource));
 }
 
 // ── Area 4: malformed and oversized bridge frames ──────────────────────────

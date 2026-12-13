@@ -123,9 +123,14 @@ function limitCooldownMs(error, provider) {
   const text = String(error || "");
   let total = 0;
   let found = false;
+  let prevEnd = -1;
   for (const match of text.matchAll(/(\d+)\s*(m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b/gi)) {
+    // First adjacent cluster only ("2 min 30 s"): a restated duration later
+    // in the text must not double-count.
+    if (found && !/^(?:[\s,]*|\s*,?\s*and\s*)$/i.test(text.slice(prevEnd, match.index))) break;
     found = true;
     total += Number(match[1]) * (match[2][0].toLowerCase() === "m" ? 60000 : 1000);
+    prevEnd = match.index + match[0].length;
   }
   if (found) return Math.min(Math.max(total, 5000), LIMIT_COOLDOWN_MS);
   // Ptero's allowance is a per-hour token bucket: it frees at the next clock

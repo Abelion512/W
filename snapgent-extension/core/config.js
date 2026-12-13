@@ -20,15 +20,20 @@ const ZS = (() => {
   const VOICE = "Write short, plain sentences. No canned openers or closers, no extra bullet lists - just the point.";
   // Limit notices say "in 31 s" / "2 minutes". Used for the live countdown and
   // for retrying at the time the site asked for instead of a fixed guess.
-  function parseRetryAfterMs(text) {
+  function parseRetryAfterMs(text, capMs = 300000) {
     const value = String(text || "");
     let total = 0;
     let found = false;
+    let prevEnd = -1;
     for (const match of value.matchAll(/(\d+)\s*(m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b/gi)) {
+      // First adjacent cluster only ("2 min 30 s"): a restated duration later
+      // in the text must not double-count.
+      if (found && !/^(?:[\s,]*|\s*,?\s*and\s*)$/i.test(value.slice(prevEnd, match.index))) break;
       found = true;
       total += Number(match[1]) * (match[2][0].toLowerCase() === "m" ? 60000 : 1000);
+      prevEnd = match.index + match[0].length;
     }
-    return found ? Math.min(Math.max(total, 1000), 300000) : 0;
+    return found ? Math.min(Math.max(total, 1000), capMs) : 0;
   }
 
   // ── Tool → visual category (icon + colour theme for the chips) ─────────

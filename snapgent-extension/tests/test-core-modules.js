@@ -48,6 +48,16 @@ function check(name, cond, detail) {
   check("parseRetryAfterMs sums compound minutes and seconds",
     ZS.parseRetryAfterMs("You can send your next request in 2 min 30 s") === 150000 &&
     ZS.parseRetryAfterMs("You can send your next request in 1 min 56 s") === 116000);
+  check("parseRetryAfterMs default cap clamps to 300000, Infinity cap does not clamp",
+    ZS.parseRetryAfterMs("try again in 7 min 9 s") === 300000 &&
+    ZS.parseRetryAfterMs("try again in 7 min 9 s", Infinity) === 429000 &&
+    ZS.parseRetryAfterMs("try again in 21 min 6 s") === 300000 &&
+    ZS.parseRetryAfterMs("try again in 21 min 6 s", Infinity) === 1266000 &&
+    ZS.parseRetryAfterMs("You can send your next request in 2 min 30 s", Infinity) === 150000);
+  check("parseRetryAfterMs sums only the first adjacent cluster (restated duration not double-counted)",
+    ZS.parseRetryAfterMs("You can send your next request in 2 min 30 s. You can send your next request in 2 min 30 s.") === 150000 &&
+    ZS.parseRetryAfterMs("You can send your next request in 2 min 30 s. You can send your next request in 2 min 30 s.", Infinity) === 150000 &&
+    ZS.parseRetryAfterMs("try again in 2 min, and 30 s") === 150000);
   check("rate-limit retry nudge asks for continuation, not a restart",
     /Continue exactly where you stopped/.test(ZS.FEEDBACK.limitRetry) &&
     /Do NOT restart/.test(ZS.FEEDBACK.limitRetry));

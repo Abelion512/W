@@ -135,7 +135,13 @@ const { send, failAllPending, pending, routeFor, markProviderLimited, isProvider
     ok("a stated compound minutes+seconds cooldown is summed",
       limitCooldownMs("You can send your next request in 2 min 30 s") === 150000);
     ok("a stated compound cooldown wins over the ptero hourly branch",
-      limitCooldownMs("You can send your next request in 2 min 30 s", "ptero") === 150000);
+      limitCooldownMs("Hourly token limit reached. You can send your next request in 2 min 30 s.", "ptero") === 150000);
+    ok("compound stated cooldowns over the old 5-min config cap are honoured (bg cap 1h)",
+      limitCooldownMs("try again in 7 min 9 s") === 429000 &&
+      limitCooldownMs("try again in 21 min 6 s") === 1266000);
+    ok("stated cooldown sums only the first adjacent cluster (restated duration not double-counted)",
+      limitCooldownMs("You can send your next request in 2 min 30 s. You can send your next request in 2 min 30 s.") === 150000 &&
+      limitCooldownMs("try again in 2 min, and 30 s") === 150000);
     ok("a cooldown with no stated time defaults to one hour",
       limitCooldownMs("quota exceeded") === 60 * 60 * 1000);
     ok("a rate-limit error marks the provider limited",

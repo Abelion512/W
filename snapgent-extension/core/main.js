@@ -33,9 +33,15 @@
   // ── Send pacing ──────────────────────────────────────────────────────────
   // Back-to-back sends land at near-identical intervals, which reads as a loop.
   // Vary each wait. Longer window on DeepSeek: that account was flagged.
-  // Pacing is comfort, not a captcha or account-flag fix.
+  // Rudder+Ptero: gentle randomized 5-15s pacing, primary anti-burst (not abolition).
   const SEND_JITTER_MS = [400, 1400]; // [min, max] ms, randomized per send
-  function jitterBeforeSend() {
+  const SHORT_RAMP_IDS = new Set(["rudder", "ptero"]); let lastSendAt = 0;
+  async function jitterBeforeSend() {
+    if (SHORT_RAMP_IDS.has(P.id)) {
+      const waitMs = 5000 + Math.random() * 10000 - (Date.now() - lastSendAt);
+      if (lastSendAt && waitMs > 0 && !A.stop) { const end = Date.now() + waitMs; while (!A.stop && Date.now() < end) await sleep(Math.min(1000, end - Date.now())); }
+      if (!A.stop) lastSendAt = Date.now(); return;
+    }
     const [lo, hi] = P.id === "deepseek" ? [1500, 4000] : SEND_JITTER_MS;
     return sleep(lo + Math.random() * (hi - lo));
   }
@@ -953,21 +959,15 @@
     let truncCount = 0;
     const MAX_TRUNC = 6;
     let finalText = "";
-    // Bounded retries for a turn the site leaves blank (most often right after a
-    // tool result). One blank turn must not end the whole task with no answer.
+    // Bounded retries for a blank turn (often right after a tool result).
     let emptyCount = 0;
     const MAX_EMPTY = 2;
-    // Re-send the command list after this many successful tool calls. Kept high
-    // so the reminder does not bloat the context too often.
+    // Re-send command list after this many tool calls (kept high: context bloat).
     const REMIND_TOOLS_EVERY = 20;
-    // Rate limit: short capped retry, never forever. Rudder+Ptero ramp
-    // (seconds first, growing) under a 5-min per-incident total (reset on
-    // success; 4 retries vs 2 others). A stated site time is a floor on the
-    // own/ramp wait, still clamped to the remaining 5 min. retryAfterMs 0
-    // = not retryable, end immediately.
+    // Rate limit: 5-min per-incident total cap is a hard lock for Rudder+Ptero;
+    // a stated reset beyond the remaining cap fails fast, no futile submit.
     const MAX_LIMIT_RETRIES = 2, MAX_SHORT_RAMP_RETRIES = 4;
     const LIMIT_WAIT_CAP_MS = 5 * 60 * 1000;
-    const SHORT_RAMP_IDS = new Set(["rudder", "ptero"]);
     const maxLimitRetries = () => SHORT_RAMP_IDS.has(P.id) ? MAX_SHORT_RAMP_RETRIES : MAX_LIMIT_RETRIES;
     let limitRetries = 0;
     let limitWaitSpentMs = 0;
@@ -978,9 +978,11 @@
       if (hasOwnFn) own = Number(P.retryAfterMs(detail, limitRetries + 1)) || 0;
       if (hasOwnFn && own === 0) return 0;
       if (SHORT_RAMP_IDS.has(P.id)) {
-        const wanted = Math.max(own > 0 ? own : rampWaitMs(limitRetries + 1), ZS.parseRetryAfterMs(detail));
-        const wait = Math.min(wanted, LIMIT_WAIT_CAP_MS - limitWaitSpentMs);
-        return wait > 0 ? wait : 0;
+        const statedRaw = ZS.parseRetryAfterMs(detail, Infinity);
+        const remaining = LIMIT_WAIT_CAP_MS - limitWaitSpentMs;
+        if (statedRaw > remaining) return 0;
+        const wanted = Math.max(own > 0 ? own : rampWaitMs(limitRetries + 1), statedRaw);
+        const wait = Math.min(wanted, remaining); return wait > 0 ? wait : 0;
       }
       if (own > 0) return Math.min(own, LIMIT_WAIT_CAP_MS);
       const stated = ZS.parseRetryAfterMs(detail);
