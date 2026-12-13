@@ -965,7 +965,7 @@
     // never sleeps out a full hourly window (tens of minutes) in one go.
     // Rudder + Ptero get a gentle ramp instead: first retry waits seconds,
     // later retries grow, and NO single wait (nor total) exceeds 5 min. A
-    // provider may declare its own wait (Ptero hourly) via retryAfterMs -
+    // provider may declare its own wait (Ptero hourly) via retryAfterMs(detail, attempt) -
     // the core still clamps it to the same ramp. Budget is per-incident,
     // not lifetime (reset on success): Rudder+Ptero 4 retries, others 2.
     // A provider retryAfterMs of 0 means "not retryable" - end immediately.

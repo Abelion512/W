@@ -14,6 +14,7 @@
     "https://kimi.ai/*",
     "https://chat.z.ai/*",
     "https://chat.qwen.ai/*",
+    "https://coder.qwen.ai/*",
     "https://arena.ai/*",
     "https://www.meta.ai/*",
     "https://meta.ai/*",
@@ -131,6 +132,18 @@
       "js": ["core/config.js", "core/parser.js", "core/guard.js", "core/channel.js", "core/dom-engine.js", "core/a2a-runner.js", "core/ui-controller.js", "providers/base.js", "providers/qwen.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://coder.qwen.ai/*"],
+      "js": ["core/config.js", "core/parser.js", "core/guard.js", "core/channel.js", "core/dom-engine.js", "core/a2a-runner.js", "core/ui-controller.js", "providers/base.js", "providers/qwen-coder.js", "core/main.js"],
+      "css": ["overlay.css"],
+      "run_at": "document_idle"
     }
-  ]
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "snapgent@connector.local",
+      "strict_min_version": "128.0"
+    }
+  }
 }
