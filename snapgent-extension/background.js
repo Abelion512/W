@@ -121,10 +121,13 @@ const limitedUntil = new Map(); // provider -> epoch ms
 // to that provider as soon as the site allows, instead of a blanket hour.
 function limitCooldownMs(error, provider) {
   const text = String(error || "");
-  const seconds = text.match(/\b(\d+)\s*(?:s|sec|secs|second|seconds)\b/i);
-  if (seconds) return Math.min(Math.max(Number(seconds[1]) * 1000, 5000), LIMIT_COOLDOWN_MS);
-  const minutes = text.match(/\b(\d+)\s*(?:m|min|mins|minute|minutes)\b/i);
-  if (minutes) return Math.min(Math.max(Number(minutes[1]) * 60000, 5000), LIMIT_COOLDOWN_MS);
+  let total = 0;
+  let found = false;
+  for (const match of text.matchAll(/(\d+)\s*(m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b/gi)) {
+    found = true;
+    total += Number(match[1]) * (match[2][0].toLowerCase() === "m" ? 60000 : 1000);
+  }
+  if (found) return Math.min(Math.max(total, 5000), LIMIT_COOLDOWN_MS);
   // Ptero's allowance is a per-hour token bucket: it frees at the next clock
   // hour, not one hour after the error. The sideline starts SMALL (10s) and
   // the content loop ramps its own retries toward the same 5-min ceiling, so

@@ -45,6 +45,9 @@ function check(name, cond, detail) {
     ZS.parseRetryAfterMs("Rate limit reached. You can send your next request in 31 s.") === 31000 &&
     ZS.parseRetryAfterMs("try again in 2 minutes") === 120000 &&
     ZS.parseRetryAfterMs("quota exceeded") === 0);
+  check("parseRetryAfterMs sums compound minutes and seconds",
+    ZS.parseRetryAfterMs("You can send your next request in 2 min 30 s") === 150000 &&
+    ZS.parseRetryAfterMs("You can send your next request in 1 min 56 s") === 116000);
   check("rate-limit retry nudge asks for continuation, not a restart",
     /Continue exactly where you stopped/.test(ZS.FEEDBACK.limitRetry) &&
     /Do NOT restart/.test(ZS.FEEDBACK.limitRetry));

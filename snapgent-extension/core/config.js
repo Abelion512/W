@@ -22,11 +22,13 @@ const ZS = (() => {
   // for retrying at the time the site asked for instead of a fixed guess.
   function parseRetryAfterMs(text) {
     const value = String(text || "");
-    const seconds = value.match(/\b(\d+)\s*(?:s|sec|secs|second|seconds)\b/i);
-    if (seconds) return Math.min(Math.max(Number(seconds[1]) * 1000, 1000), 300000);
-    const minutes = value.match(/\b(\d+)\s*(?:m|min|mins|minute|minutes)\b/i);
-    if (minutes) return Math.min(Math.max(Number(minutes[1]) * 60000, 1000), 300000);
-    return 0;
+    let total = 0;
+    let found = false;
+    for (const match of value.matchAll(/(\d+)\s*(m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b/gi)) {
+      found = true;
+      total += Number(match[1]) * (match[2][0].toLowerCase() === "m" ? 60000 : 1000);
+    }
+    return found ? Math.min(Math.max(total, 1000), 300000) : 0;
   }
 
   // ── Tool → visual category (icon + colour theme for the chips) ─────────

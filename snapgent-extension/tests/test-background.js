@@ -132,6 +132,10 @@ const { send, failAllPending, pending, routeFor, markProviderLimited, isProvider
       limitCooldownMs("Rate limit reached. You can send your next request in 31 s.") === 31000);
     ok("a stated minutes cooldown is honoured",
       limitCooldownMs("try again in 2 minutes") === 120000);
+    ok("a stated compound minutes+seconds cooldown is summed",
+      limitCooldownMs("You can send your next request in 2 min 30 s") === 150000);
+    ok("a stated compound cooldown wins over the ptero hourly branch",
+      limitCooldownMs("You can send your next request in 2 min 30 s", "ptero") === 150000);
     ok("a cooldown with no stated time defaults to one hour",
       limitCooldownMs("quota exceeded") === 60 * 60 * 1000);
     ok("a rate-limit error marks the provider limited",
