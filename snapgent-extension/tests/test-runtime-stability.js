@@ -490,22 +490,24 @@ function testUnloadWiringInMain() {
   check("popup clears its poll on pagehide",
     /const refreshTimer = setInterval\(refresh, 2000\)/.test(popupSource) &&
     /window\.addEventListener\("pagehide", \(\) => clearInterval\(refreshTimer\), \{ once: true \}\)/.test(popupSource));
-  check("main.js gives Rudder+Ptero unlimited limit retries (auto-continue)",
-    /SHORT_RAMP_IDS\.has\(P\.id\) \? Infinity : MAX_LIMIT_RETRIES/.test(mainSource) &&
+  check("main.js caps Rudder+Ptero limit retries at 2 like others",
+    /const maxLimitRetries = \(\) => MAX_LIMIT_RETRIES;/.test(mainSource) &&
+    !/SHORT_RAMP_IDS\.has\(P\.id\) \? Infinity/.test(mainSource) &&
     !/MAX_SHORT_RAMP/.test(mainSource) &&
     (mainSource.match(/limitRetries < maxLimitRetries\(\)/g) || []).length === 2);
   check("main.js resets limit budget after a successful turn",
     /truncCount = 0;\s*emptyCount = 0;\s*limitRetries = 0;/.test(mainSource) &&
     !/limitWaitSpentMs/.test(mainSource));
-  check("main.js respects provider retryAfterMs 0 as not retryable",
+  check("main.js respects provider retryAfterMs 0 for non-short ids only",
     /hasOwnFn/.test(mainSource) &&
-    /hasOwnFn && own === 0\) return 0;/.test(mainSource));
-  check("main.js Rudder+Ptero limit wait is max(provider, stated uncapped), no spend/ramp/fail-fast clamp",
-    /const statedRaw = ZS\.parseRetryAfterMs\(detail, Infinity\), D = Math\.max\(own > 0 \? own : 0, statedRaw\);/.test(mainSource) &&
-    /return D === 0 \? 0 : D;/.test(mainSource) &&
+    /hasOwnFn && own === 0\) return 0;/.test(mainSource) &&
+    mainSource.indexOf("SHORT_RAMP_IDS.has(P.id)) { const D") < mainSource.indexOf("hasOwnFn && own === 0"));
+  check("main.js short limit wait is max(provider, stated uncapped); non-short stated over cap gives 0",
+    /const D = Math\.max\(own > 0 \? own : 0, ZS\.parseRetryAfterMs\(detail, Infinity\)\); return D > 0 \? D : 0;/.test(mainSource) &&
+    /const statedRaw = ZS\.parseRetryAfterMs\(detail, Infinity\);/.test(mainSource) &&
+    /if \(statedRaw > LIMIT_WAIT_CAP_MS\) return 0;/.test(mainSource) &&
     !/LIMIT_WAIT_CAP_MS - limitWaitSpentMs/.test(mainSource) &&
-    !/limitWaitSpentMs|rampWaitMs/.test(mainSource) &&
-    !/statedRaw\s*>/.test(mainSource));
+    !/limitWaitSpentMs|rampWaitMs/.test(mainSource));
   check("main.js clamps non-ramp own wait to the limit cap",
     /if \(own > 0\) return Math\.min\(own, LIMIT_WAIT_CAP_MS\);/.test(mainSource));
   check("main.js limit sleepChunks waits the total in 5-15s chunks, stop-responsive, watchdog-shielded",
@@ -518,11 +520,11 @@ function testUnloadWiringInMain() {
     /const sleepLimit = async \(ms\) => \{ _wdSig = "limit-sleep";/.test(mainSource) &&
     /Date\.now\(\) < _limitSleepUntil/.test(mainSource));
   const bootAt = mainSource.indexOf("let startRes = await waitForResponse(base);");
-  const bootRegion = bootAt >= 0 ? mainSource.slice(bootAt, bootAt + 1400) : "";
-  check("main.js bootstrap waits provider/stated total in 5-15s chunks, same prompt, retryAfterMs>0 only",
+  const bootRegion = bootAt >= 0 ? mainSource.slice(bootAt, bootAt + 1600) : "";
+  check("main.js bootstrap waits provider/stated total in 5-15s chunks, same prompt, capped at 2 resubmits",
     bootAt >= 0 &&
-    bootRegion.includes('while (SHORT_RAMP_IDS.has(P.id) && !A.stop && alive() && (startRes.kind === "context_limit" || startRes.kind === "too_long")') &&
-    bootRegion.includes('Number(P.retryAfterMs(startRes.text || startRes.detail || "", 1)) > 0') &&
+    bootRegion.includes('while (SHORT_RAMP_IDS.has(P.id) && !A.stop && alive() && (startRes.kind === "context_limit" || startRes.kind === "too_long") && bootLimitRetries < 2)') &&
+    bootRegion.includes("bootLimitRetries++;") &&
     bootRegion.includes("const D = Math.max(") &&
     bootRegion.includes('Number(P.retryAfterMs(text, 1)) || 0') &&
     bootRegion.includes("ZS.parseRetryAfterMs(text, Infinity)") &&

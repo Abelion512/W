@@ -969,20 +969,17 @@
     // Rudder/Ptero limit waits: provider/stated total in 5-15s chunks (sleepChunks below), then auto-continue.
     const MAX_LIMIT_RETRIES = 2;
     const LIMIT_WAIT_CAP_MS = 5 * 60 * 1000;
-    const maxLimitRetries = () => SHORT_RAMP_IDS.has(P.id) ? Infinity : MAX_LIMIT_RETRIES;
+    const maxLimitRetries = () => MAX_LIMIT_RETRIES;
     let limitRetries = 0;
     const limitWaitMs = (detail) => {
-      let own = 0;
-      const hasOwnFn = typeof P.retryAfterMs === "function";
+      let own = 0; const hasOwnFn = typeof P.retryAfterMs === "function";
       if (hasOwnFn) own = Number(P.retryAfterMs(detail, limitRetries + 1)) || 0;
+      if (SHORT_RAMP_IDS.has(P.id)) { const D = Math.max(own > 0 ? own : 0, ZS.parseRetryAfterMs(detail, Infinity)); return D > 0 ? D : 0; }
       if (hasOwnFn && own === 0) return 0;
-      if (SHORT_RAMP_IDS.has(P.id)) {
-        const statedRaw = ZS.parseRetryAfterMs(detail, Infinity), D = Math.max(own > 0 ? own : 0, statedRaw);
-        return D === 0 ? 0 : D;
-      }
       if (own > 0) return Math.min(own, LIMIT_WAIT_CAP_MS);
-      const stated = ZS.parseRetryAfterMs(detail);
-      return stated > 0 ? stated : 0;
+      const statedRaw = ZS.parseRetryAfterMs(detail, Infinity);
+      if (statedRaw > LIMIT_WAIT_CAP_MS) return 0;
+      return statedRaw > 0 ? statedRaw : 0;
     };
     ui.showStop(true);
     P.setInputLock(true); // prevent user from typing while the agent is active
@@ -1959,10 +1956,12 @@
       // (syncSessionState pins A.startingKey once the chat has content; aborts bootstrap on a new empty chat.)
       decorate.sweep(); // show the animated "Starting Up" chip immediately
       let startRes = await waitForResponse(base);
-      while (SHORT_RAMP_IDS.has(P.id) && !A.stop && alive() && (startRes.kind === "context_limit" || startRes.kind === "too_long") && (typeof P.retryAfterMs !== "function" || Number(P.retryAfterMs(startRes.text || startRes.detail || "", 1)) > 0)) {
+      let bootLimitRetries = 0;
+      while (SHORT_RAMP_IDS.has(P.id) && !A.stop && alive() && (startRes.kind === "context_limit" || startRes.kind === "too_long") && bootLimitRetries < 2) {
         const text = startRes.text || startRes.detail || "";
         const D = Math.max(typeof P.retryAfterMs === "function" ? Number(P.retryAfterMs(text, 1)) || 0 : 0, ZS.parseRetryAfterMs(text, Infinity));
         if (!D) break;
+        bootLimitRetries++;
         ui.banner("limit", `${P.displayName} rate limited`, startRes.detail || startRes.text || `${P.displayName} reached its limit.`, { countdownMs: D }); diag("start.limitRetry", { kind: startRes.kind, waitMs: D });
         await sleepChunks(D);
         if (!alive() || A.stop) return; base = await submitAndGetBase(prompt); if (!alive()) return;

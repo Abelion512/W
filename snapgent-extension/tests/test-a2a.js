@@ -234,12 +234,12 @@ const until = async (cond, ms = 1000) => {
   const categories = api.CATEGORY_PROVIDERS;
   const hosts = api.PROVIDER_HOSTS;
   const allProviders = Object.keys(hosts).sort();
-  // The twelve accounts the user actually holds, plus Arena and Meta which are
-  // registered but untested (no routing weight).
+  // The twelve accounts the user actually holds, plus Arena, Meta and
+  // Qwen Coder which are registered but untested (no routing weight).
   const coreProviders = ["claude", "chatgpt", "kimi", "grok", "deepseek", "glm", "gemini",
                          "qwen", "ptero", "manus", "mistral", "rudder"];
   ok("all twelve core providers have host patterns",
-     coreProviders.every((p) => Array.isArray(hosts[p]) && hosts[p].length > 0) && allProviders.length === 14);
+     coreProviders.every((p) => Array.isArray(hosts[p]) && hosts[p].length > 0) && allProviders.length === 15);
 
   // Ptero and Manus are listed for completeness but no text task may route there.
   const textProviders = [...new Set([...Object.values(routing).flat(), ...Object.values(categories).flat()])];
@@ -415,10 +415,8 @@ const until = async (cond, ms = 1000) => {
   const gptActivated = tabUpdates.some((u) => u.tabId === 80);
   ok("background chatgpt tab is NOT force-activated on submit", !gptActivated, tabUpdates);
 
-  await api.handleSubmitPrompt({ id: "p-vis-gem", prompt: "g", metadata: { provider: "gemini" } });
-  const gemActivated = tabUpdates.some((u) => u.tabId === 81 && u.props && u.props.active === true);
-  ok("background gemini tab is activated before prompt dispatch", gemActivated, tabUpdates);
-
+  // Gemini is limited above, so its activation path is covered via DeepSeek
+  // (same NEEDS_VISIBLE_PROVIDERS set); a pinned gemini submit fails fast now.
   await api.handleSubmitPrompt({ id: "p-vis-ds", prompt: "d", metadata: { provider: "deepseek" } });
   const dsActivated = tabUpdates.some((u) => u.tabId === 82 && u.props && u.props.active === true);
   ok("background deepseek tab is activated before prompt dispatch", dsActivated, tabUpdates);
@@ -431,21 +429,21 @@ const until = async (cond, ms = 1000) => {
 
   // Active tab wins over earlier background tabs for the same provider.
   const multiGemTabs = [
-    { id: 91, active: false, url: "https://gemini.google.com/u/5/app/protected" },
-    { id: 92, active: true, url: "https://gemini.google.com/u/5/app/fresh" },
+    { id: 91, active: false, url: "https://chat.deepseek.com/app/protected" },
+    { id: 92, active: true, url: "https://chat.deepseek.com/app/fresh" },
   ];
-  const activeGemHit = api.tabForRoute(multiGemTabs, api.routeFor({ provider: "gemini" }));
+  const activeGemHit = api.tabForRoute(multiGemTabs, api.routeFor({ provider: "deepseek" }));
   ok("tabForRoute prefers active tab among multiple tabs for same provider",
      activeGemHit && activeGemHit.id === 92);
 
   // Explicit metadata.tabUrl / metadata.tabId targets that exact tab even when inactive.
-  const urlTargetedHit = api.tabForRoute(multiGemTabs, api.routeFor({ provider: "gemini", tabUrl: "app/fresh" }));
+  const urlTargetedHit = api.tabForRoute(multiGemTabs, api.routeFor({ provider: "deepseek", tabUrl: "app/fresh" }));
   ok("tabForRoute respects metadata.tabUrl over order",
      urlTargetedHit && urlTargetedHit.id === 92);
   const idTargetedHit = api.tabForRoute([
-    { id: 92, active: true, url: "https://gemini.google.com/u/5/app/fresh" },
-    { id: 91, active: false, url: "https://gemini.google.com/u/5/app/protected" },
-  ], api.routeFor({ provider: "gemini", tabId: 91 }));
+    { id: 92, active: true, url: "https://chat.deepseek.com/app/fresh" },
+    { id: 91, active: false, url: "https://chat.deepseek.com/app/protected" },
+  ], api.routeFor({ provider: "deepseek", tabId: 91 }));
   ok("tabForRoute respects metadata.tabId over active tab",
      idTargetedHit && idTargetedHit.id === 91);
 
@@ -455,7 +453,7 @@ const until = async (cond, ms = 1000) => {
   await api.handleSubmitPrompt({
     id: "p-gem-mode",
     prompt: "hello",
-    metadata: { provider: "gemini", model: "4 Neon", thinking: "Medium" },
+    metadata: { provider: "deepseek", model: "4 Neon", thinking: "Medium" },
   });
   const modeRelay = tabSends.find((s) => s.msg.type === "zs-a2a-prompt" && s.msg.promptId === "p-gem-mode");
   ok("handleSubmitPrompt forwards mode options on zs-a2a-prompt",

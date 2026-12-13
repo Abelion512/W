@@ -29,7 +29,7 @@ const AUTH_STATE_KEY = "bridgeAuthRequired";
 // Chat sites where a snapgentV3 provider content script runs. Status pushes go
 // to every tab matching these. Add the new provider's URL pattern here (and in
 // manifest.json content_scripts + host_permissions) when integrating another AI.
-const PROVIDER_URLS = ["https://chat.deepseek.com/*", "https://chatgpt.com/*", "https://chat.openai.com/*", "https://claude.ai/*", "https://gemini.google.com/*", "https://www.kimi.ai/*", "https://kimi.ai/*", "https://chat.z.ai/*", "https://chat.qwen.ai/*", "https://arena.ai/*", "https://www.meta.ai/*", "https://meta.ai/*", "https://ptero.pro/*", "https://grok.com/*", "https://chat.mistral.ai/*", "https://rudder.chat/*"];
+const PROVIDER_URLS = ["https://chat.deepseek.com/*", "https://chatgpt.com/*", "https://chat.openai.com/*", "https://claude.ai/*", "https://gemini.google.com/*", "https://www.kimi.ai/*", "https://kimi.ai/*", "https://chat.z.ai/*", "https://chat.qwen.ai/*", "https://coder.qwen.ai/*", "https://arena.ai/*", "https://www.meta.ai/*", "https://meta.ai/*", "https://ptero.pro/*", "https://grok.com/*", "https://chat.mistral.ai/*", "https://rudder.chat/*"];
 
 // Task category -> model tier -> provider preference. The A2A client declares
 // the category in metadata; model names stay out of here so a provider renaming
@@ -75,6 +75,7 @@ const PROVIDER_HOSTS = {
   kimi: ["kimi.ai"],
   glm: ["chat.z.ai"],
   qwen: ["chat.qwen.ai"],
+  "qwen-coder": ["coder.qwen.ai"],
   arena: ["arena.ai"],
   meta: ["meta.ai"],
   grok: ["grok.com"],
@@ -101,20 +102,15 @@ const PROVIDER_CAPABILITIES = {
   // Vision is a per-model DOM getter in the content script, unknowable here.
   deepseek: { vision: false, webSearch: true,  largeInput: true },
   qwen:     { vision: false, webSearch: false, largeInput: true },
+  "qwen-coder": { vision: false, webSearch: false, largeInput: false },
   manus:    { vision: false, webSearch: false, largeInput: false },
 };
 
 // ── usage-limit aware routing ──────────────────────────────────────────────
-// A provider that reports a quota / rate-limit / free-tier block is sidelined
-// for one cooldown window. The static ladder then falls through to the next
-// open tab instead of sending every later task into the same dead provider.
-// An explicit `provider` pin still wins: callers that test a specific site
-// must be able to see its limit message for themselves.
+// A limited provider is sidelined for one cooldown; pinned/all-limited fail fast.
+// Token Harbor reserves throttle rights; bypass = abuse. Rudder like others.
 const LIMIT_RE = /(quota|rate.?limit|rate limited|too many requests|free tier|free allowance|limit reached|usage limit|daily limit|hourly\s+limit|token\s+limit|per hour|1,000,000|try again in|resets? (?:in|at)|captcha|sign in to continue)/i;
 const LIMIT_COOLDOWN_MS = 60 * 60 * 1000;
-// Rudder's chat is unlimited, so a limit-shaped error there (its per-message
-// character cap, a transient busy notice) must never sideline it from routing.
-const LIMIT_EXEMPT = new Set(["rudder"]);
 const limitedUntil = new Map(); // provider -> epoch ms
 
 // A site may state its own cooldown ("in 31 s"). Use it so routing can return
@@ -124,31 +120,25 @@ function limitCooldownMs(error, provider) {
   let total = 0;
   let found = false;
   let prevEnd = -1;
-  for (const match of text.matchAll(/(\d+)\s*(m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b/gi)) {
+  for (const match of text.matchAll(/(\d+)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b/gi)) {
     // First adjacent cluster only ("2 min 30 s"): a restated duration later
     // in the text must not double-count.
     if (found && !/^(?:[\s,]*|\s*,?\s*and\s*)$/i.test(text.slice(prevEnd, match.index))) break;
     found = true;
-    total += Number(match[1]) * (match[2][0].toLowerCase() === "m" ? 60000 : 1000);
+    total += Number(match[1]) * (match[2][0].toLowerCase() === "h" ? 3600000 : match[2][0].toLowerCase() === "m" ? 60000 : 1000);
     prevEnd = match.index + match[0].length;
   }
-  if (found) return Math.min(Math.max(total, 5000), LIMIT_COOLDOWN_MS);
-  // Ptero's allowance is a per-hour token bucket: it frees at the next clock
-  // hour, not one hour after the error. The sideline starts SMALL (10s) and
-  // the content loop ramps its own retries toward the same 5-min ceiling, so
-  // Ptero re-enters routing quickly instead of disappearing for the rest of
-  // the hour - and no burst of sends hammers a still-closed bucket.
+  if (found) return Math.max(total, 5000);
+  // Ptero: per-hour bucket frees at next clock hour.
   if (provider === "ptero" && /hourly|per hour|token\s+limit|1,000,000/i.test(text)) {
     const intoHour = Date.now() % LIMIT_COOLDOWN_MS;
-    const untilNextHour = intoHour === 0 ? 1000 : LIMIT_COOLDOWN_MS - intoHour + 1000;
-    const firstHit = !limitedUntil.has(provider) || limitedUntil.get(provider) <= Date.now();
-    return Math.min(firstHit ? 10000 : untilNextHour, 5 * 60 * 1000);
+    return intoHour === 0 ? 1000 : LIMIT_COOLDOWN_MS - intoHour + 1000;
   }
   return LIMIT_COOLDOWN_MS;
 }
 
 function markProviderLimited(provider, error) {
-  if (!provider || LIMIT_EXEMPT.has(provider) || !LIMIT_RE.test(String(error || ""))) return false;
+  if (!provider || !LIMIT_RE.test(String(error || ""))) return false;
   limitedUntil.set(provider, Date.now() + limitCooldownMs(error, provider));
   try {
     const plain = Object.fromEntries(limitedUntil);
@@ -159,7 +149,6 @@ function markProviderLimited(provider, error) {
 }
 
 function isProviderLimited(provider, now = Date.now()) {
-  if (LIMIT_EXEMPT.has(provider)) return false;
   const until = limitedUntil.get(provider) || 0;
   if (until <= now) { limitedUntil.delete(provider); return false; }
   return true;
@@ -214,12 +203,11 @@ function routeFor(metadata) {
   if (Number.isInteger(m.tabId)) baseRoute = { ...baseRoute, tabId: m.tabId };
   if (typeof m.tabUrl === "string" && m.tabUrl) baseRoute = { ...baseRoute, tabUrl: m.tabUrl };
 
-  // Sidelining happens BEFORE capability filters so the shortened chain is the
-  // one capability filtering operates on. If every provider in the chain is
-  // limited, keep the original chain: a visible limit message beats silence.
-  if (baseRoute.tier !== "pinned") {
-    const available = baseRoute.providers.filter((id) => !isProviderLimited(id));
-    if (available.length) baseRoute = { ...baseRoute, providers: available };
+  // Sideline before capability filters; pinned/all-limited fail fast (empty chain).
+  if (baseRoute.tier === "pinned") {
+    if (isProviderLimited(baseRoute.providers[0])) baseRoute = { ...baseRoute, providers: [] };
+  } else {
+    baseRoute = { ...baseRoute, providers: baseRoute.providers.filter((id) => !isProviderLimited(id)) };
   }
 
   const needsVision = m.needsVision === true;
@@ -936,6 +924,13 @@ async function handleSubmitPrompt(msg) {
   };
   try {
     const route = routeFor(msg.metadata);
+    const pinnedProvider = String(((msg.metadata && msg.metadata.provider) || "")).toLowerCase();
+    if (pinnedProvider && PROVIDER_HOSTS[pinnedProvider] && isProviderLimited(pinnedProvider)) {
+      await reply({ ok: false, error: `Provider ${pinnedProvider} is rate limited.` }); return;
+    }
+    if (route && route.providers.length === 0) {
+      await reply({ ok: false, error: "All routed AI providers are rate limited." }); return;
+    }
     let tabs;
     let tab;
     if (route) {
@@ -945,7 +940,9 @@ async function handleSubmitPrompt(msg) {
     if (!tab) {
       tabs = await chrome.tabs.query({ url: PROVIDER_URLS, active: true, lastFocusedWindow: true });
       if (!tabs.length) tabs = await chrome.tabs.query({ url: PROVIDER_URLS });
-      tab = tabs.find((t) => t.active) || tabs[0];
+      tab = tabs.find((t) => t.active && !isProviderLimited(providerOf(t.url))) ||
+        tabs.find((t) => !isProviderLimited(providerOf(t.url)));
+      if (!tab && tabs.length) { await reply({ ok: false, error: "All open AI providers are rate limited." }); return; }
     }
     if (!tab) { await reply({ ok: false, error: "No AI chat tab is open." }); return; }
     const provider = providerOf(tab.url);

@@ -403,9 +403,9 @@ const ok = (name, cond, detail) => {
     P.retryAfterMs("Conversation is too long for context limit") === 0 &&
     P.hasHourlyLimit("Hourly token limit reached") === true &&
     P.hasHourlyLimit("Conversation is too long for context limit") === false);
-  ok("retryAfterMs returns 10000 for generic busy notices unless genuine too-long",
-    P.retryAfterMs("Ptero a bit busy, please try again", 1) === 10000 &&
-    P.retryAfterMs("Ptero a bit busy, please try again", 2) === 10000 &&
+  ok("retryAfterMs returns 0 for generic busy notices (hourly only waits)",
+    P.retryAfterMs("Ptero a bit busy, please try again", 1) === 0 &&
+    P.retryAfterMs("Ptero a bit busy, please try again", 2) === 0 &&
     P.retryAfterMs("Conversation is too long for context limit", 1) === 0 &&
     P.retryAfterMs("Conversation too long, please try again", 1) === 0,
     { a1: P.retryAfterMs("Ptero a bit busy, please try again", 1),

@@ -136,9 +136,12 @@ const { send, failAllPending, pending, routeFor, markProviderLimited, isProvider
       limitCooldownMs("You can send your next request in 2 min 30 s") === 150000);
     ok("a stated compound cooldown wins over the ptero hourly branch",
       limitCooldownMs("Hourly token limit reached. You can send your next request in 2 min 30 s.", "ptero") === 150000);
-    ok("compound stated cooldowns over the old 5-min config cap are honoured (bg cap 1h)",
+    ok("compound stated cooldowns over the old 5-min config cap are honoured (bg no cap)",
       limitCooldownMs("try again in 7 min 9 s") === 429000 &&
       limitCooldownMs("try again in 21 min 6 s") === 1266000);
+    ok("a stated hours cooldown is honoured uncapped in background",
+      limitCooldownMs("reset in 4 hours") === 14400000 &&
+      limitCooldownMs("try again in 1 hour 30 min") === 5400000);
     ok("stated cooldown sums only the first adjacent cluster (restated duration not double-counted)",
       limitCooldownMs("You can send your next request in 2 min 30 s. You can send your next request in 2 min 30 s.") === 150000 &&
       limitCooldownMs("try again in 2 min, and 30 s") === 150000);
@@ -154,26 +157,31 @@ const { send, failAllPending, pending, routeFor, markProviderLimited, isProvider
     ok("another provider remains in the chain",
       routed && routed.providers.includes("gemini"));
     const pinned = routeFor({ provider: "deepseek" });
-    ok("an explicit pin still reaches the limited provider",
-      pinned && pinned.providers.length === 1 && pinned.providers[0] === "deepseek");
+    ok("a limited pinned provider fails fast (empty chain, no submit)",
+      pinned && pinned.providers.length === 0);
     const pinnedTab = routeFor({ provider: "gemini", tabId: 42, tabUrl: "/u/2/app" });
     ok("tab pin hints survive routing to tabForRoute",
       pinnedTab && pinnedTab.tabId === 42 && pinnedTab.tabUrl === "/u/2/app", pinnedTab);
-    // ── 3b2. Rudder (unlimited) exempt; Ptero (hourly reset) sideline capped ──
-    ok("rudder is never marked limited (unlimited chat)",
-      markProviderLimited("rudder", "429 Too Many Requests: quota exceeded") === false &&
-      isProviderLimited("rudder") === false);
-    ok("rudder stays in the light chain after a limit-shaped error",
-      routeFor({ modelTier: "light" }).providers.includes("rudder"));
-    const before = Date.now();
+    // ── 3b2. Rudder treated like others; Ptero sideline until next hour ──
+    ok("rudder is marked limited after a limit-shaped error (no exemption)",
+      markProviderLimited("rudder", "429 Too Many Requests: quota exceeded") === true &&
+      isProviderLimited("rudder") === true);
+    ok("rudder is dropped from the light chain after a limit-shaped error",
+      !routeFor({ modelTier: "light" }).providers.includes("rudder"));
     ok("ptero hourly error marks ptero limited",
       markProviderLimited("ptero", "Hourly token limit reached (1,000,000 tokens per hour).") === true &&
       isProviderLimited("ptero") === true);
+    const pteroNow = Date.now();
     const pteroCd = limitCooldownMs("Hourly token limit reached (1,000,000 tokens per hour).", "ptero");
-    ok("ptero sideline starts small (seconds) and never exceeds the 5-min cap",
-      pteroCd >= 5000 && pteroCd <= 5 * 60 * 1000, { pteroCd });
-    ok("ptero is dropped from routing while its bucket is empty (non-pinned chains)",
-      !routeFor({ provider: "ptero" }) || routeFor({ modelTier: "light" }).providers.includes("rudder"));
+    const pteroInto = pteroNow % 3600000;
+    const pteroExpected = pteroInto === 0 ? 1000 : 3600000 - pteroInto + 1000;
+    ok("ptero first-hit sideline is untilNextHour (no 10s start, no 5-min cap)",
+      Math.abs(pteroCd - pteroExpected) < 10000, { pteroCd, pteroExpected });
+    ok("ptero pinned route fails fast while limited",
+      routeFor({ provider: "ptero" }).providers.length === 0);
+    for (const id of ["gemini", "qwen", "glm", "mistral"]) markProviderLimited(id, "quota exceeded");
+    ok("all-limited light chain fails fast (empty, original chain not kept)",
+      routeFor({ modelTier: "light" }).providers.length === 0);
   }
 
   // ── 4. Ping has a real case in the dispatcher ────────────────────────────

@@ -54,6 +54,10 @@ function check(name, cond, detail) {
     ZS.parseRetryAfterMs("try again in 21 min 6 s") === 300000 &&
     ZS.parseRetryAfterMs("try again in 21 min 6 s", Infinity) === 1266000 &&
     ZS.parseRetryAfterMs("You can send your next request in 2 min 30 s", Infinity) === 150000);
+  check("parseRetryAfterMs reads hours: default cap holds, Infinity uncaps",
+    ZS.parseRetryAfterMs("reset in 4 hours") === 300000 &&
+    ZS.parseRetryAfterMs("reset in 4 hours", Infinity) === 14400000 &&
+    ZS.parseRetryAfterMs("try again in 1 hour 30 min", Infinity) === 5400000);
   check("parseRetryAfterMs sums only the first adjacent cluster (restated duration not double-counted)",
     ZS.parseRetryAfterMs("You can send your next request in 2 min 30 s. You can send your next request in 2 min 30 s.") === 150000 &&
     ZS.parseRetryAfterMs("You can send your next request in 2 min 30 s. You can send your next request in 2 min 30 s.", Infinity) === 150000 &&

@@ -389,14 +389,8 @@ const ZSProvider = (() => {
     return null;
   }
   const isTooLongMsg = (text) => /conversation[\s\S]{0,30}(too long|limit)|context[\s\S]{0,20}limit|message is [\s\S]{0,40}characters; the limit is|shorten it, or send it in parts/i.test(text);
-  // Rudder/Ptero: every send waits a random 5-15s timer; limit/burst → same
-  // 5-15s pause → auto-continue. Marker only: transient = 10000, genuine = 0.
-  const LIMIT_NOTICE_RE = /(?:too many requests|rate.?limit|quota|try again|busy|temporarily unavailable|please wait|slow down)/i;
-  const retryAfterMs = (text, attempt) => {
-    if (isTooLongMsg(text || "")) return 0;
-    if (!LIMIT_NOTICE_RE.test(text || "")) return 0;
-    return 10000;
-  };
+  // Reset time comes only from site-stated duration parsed by core.
+  const retryAfterMs = () => 0;
   // turnHalted, findContinueBtn, clickContinueBtn, isBusyMsg inherited from ZSProviderBase.
   const conversationKey = () => {
     if (location.pathname === "/" || location.pathname === "/chat" || location.pathname === "/chat/") return "";
