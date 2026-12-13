@@ -409,17 +409,21 @@ function ok(name, condition, detail = "") {
   ok("server character-limit text is classified as too long",
     P.isTooLongMsg("This message is 5,001 characters; the limit is 4,000. Shorten it, or send it in parts."));
 
-  // Rudder chat is unlimited: a transient limit-shaped notice gets a short,
-  // ramping settle (seconds first, never over 5 min) so the core retries
-  // instead of ending the task. A genuine too-long/char-cap notice gets 0.
-  ok("retryAfterMs ramps from seconds on a transient limit notice",
-    P.retryAfterMs("Too many requests, please try again") === 3000 &&
-    P.retryAfterMs("Too many requests, please try again", 2) === 12000 &&
-    P.retryAfterMs("Too many requests, please try again", 9) <= 5 * 60 * 1000,
+  // Reset time comes only from site-stated duration parsed by core.
+  ok("retryAfterMs returns 0 on a transient limit notice at any attempt",
+    P.retryAfterMs("Too many requests, please try again") === 0 &&
+    P.retryAfterMs("Too many requests, please try again", 2) === 0 &&
+    P.retryAfterMs("Too many requests, please try again", 9) === 0 &&
+    P.retryAfterMs("try again in 30 s") === 0,
     { a1: P.retryAfterMs("Too many requests, please try again"), a2: P.retryAfterMs("Too many requests, please try again", 2) });
   ok("retryAfterMs returns 0 for genuine too-long/char-cap notices",
     P.retryAfterMs("Conversation too long. Start a new chat.") === 0 &&
     P.retryAfterMs("This message is 5,001 characters; the limit is 4,000. Shorten it, or send it in parts.") === 0);
+  ok("retryAfterMs returns 0 for too-long/char-cap even with try again",
+    P.retryAfterMs("Conversation too long, please try again") === 0 &&
+    P.retryAfterMs("This message is 5,001 characters; the limit is 4,000. Please try again.") === 0);
+  ok("isTooLongMsg matches multiline Conversation too long",
+    P.isTooLongMsg("Conversation\ntoo long"));
 
   // Compact prompt must actually fit Rudder's cap.
   const ZS = new Function(

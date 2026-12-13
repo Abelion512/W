@@ -162,6 +162,8 @@ const ZSDomEngine = (() => {
             diag("send.waitVisible", { tries });
             if (!(await waitVisible()) || A.stop) break; // park (no cap) until foreground; break only on user stop
           }
+          const _limitSeen = tries > 0 && P.scanError ? (P.scanError() || "") : "";
+          if (_limitSeen && /(limit|quota|too many requests|rate.?limit|busy|temporarily unavailable|capacity)/i.test(_limitSeen)) { diag("send.limitNotice", { tries }); break; }
           await jitterBeforeSend();
           if (A.stop) break;
           diag("submit.typeAndSend", { hasImages: !!(images && images.length) });

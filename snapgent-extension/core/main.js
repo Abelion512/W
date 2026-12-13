@@ -30,22 +30,31 @@
     });
   }
 
-  // ── Send pacing ──────────────────────────────────────────────────────────
-  // Back-to-back sends land at near-identical intervals, which reads as a loop.
-  // Vary each wait. Longer window on DeepSeek: that account was flagged.
-  // Pacing is comfort, not a captcha or account-flag fix.
+  // ── Send pacing: varied per-send waits; Rudder/Ptero gated in bg (local 5-15s fallback), limits in 5-15s chunks.
   const SEND_JITTER_MS = [400, 1400]; // [min, max] ms, randomized per send
-  function jitterBeforeSend() {
+  const SHORT_RAMP_IDS = new Set(["rudder", "ptero"]);
+  const sleepLimit = async (ms) => { const end = Date.now() + ms; while (!A.stop && Date.now() < end) await sleep(Math.min(1000, end - Date.now())); };
+  const sleepChunks = async (ms) => { let left = ms; while (!A.stop && left > 0) { let step = Math.min(left, 5000 + Math.random() * 10000); if (step < 5000) step = 5000; await sleepLimit(step); left -= step; } };
+  async function jitterBeforeSend() {
+    if (SHORT_RAMP_IDS.has(P.id)) {
+      const r = await Promise.race([bg({ type: "zs-acquire-send-slot", provider: P.id }), sleep(2000).then(() => null)]).catch(() => null);
+      if (r && r.ok && Number.isFinite(r.waitMs)) {
+        diag("send.cadence", { provider: P.id, waitMs: r.waitMs, gapMs: r.gapMs });
+        let left = r.waitMs; while (!A.stop && left > 0) { const step = Math.min(250, left); await sleep(step); left -= step; }
+        return;
+      }
+      const waitMs = 5000 + Math.random() * 10000;
+      const end = Date.now() + waitMs;
+      while (!A.stop && Date.now() < end) await sleep(Math.min(1000, end - Date.now()));
+      return;
+    }
     const [lo, hi] = P.id === "deepseek" ? [1500, 4000] : SEND_JITTER_MS;
     return sleep(lo + Math.random() * (hi - lo));
   }
 
   // ── Diagnostics ───────────────────────────────────────────────────────────
-  // Persistent, lightweight breadcrumb log of the agentic loop's key decisions
-  // (sends, response kinds, tool start/end, resumes, stops). Read back from the
-  // console (filter "[zs-diag]"). Kept in this closure only: this code runs in
-  // the extension's isolated world, but a DOM/global mirror would still expose
-  // prompts to the host site.
+  // Breadcrumb log (max 300) of loop decisions, read via console "[zs-diag]".
+  // Closure-only: a DOM/global mirror would expose prompts to the host site.
   const ZS_DIAG_MAX = 300;
   const _diag = [];
   function diag(event, data) {
@@ -953,59 +962,42 @@
     let truncCount = 0;
     const MAX_TRUNC = 6;
     let finalText = "";
-    // Bounded retries for a turn the site leaves blank (most often right after a
-    // tool result). One blank turn must not end the whole task with no answer.
+    // Bounded retries for a blank turn (often right after a tool result).
     let emptyCount = 0;
     const MAX_EMPTY = 2;
-    // Re-send the command list after this many successful tool calls. Kept high
-    // so the reminder does not bloat the context too often.
+    // Re-send command list after this many tool calls (kept high: context bloat).
     const REMIND_TOOLS_EVERY = 20;
-    // A site rate limit is retryable after a SHORT capped wait. Cap it so a
-    // stuck provider cannot keep the loop alive forever - and so the loop
-    // never sleeps out a full hourly window (tens of minutes) in one go.
-    // Rudder + Ptero get a gentle ramp instead: the first retry waits only
-    // seconds, later retries grow, and NO single wait (nor the total across
-    // retries) ever exceeds 5 min. A provider may declare its own wait
-    // (Ptero hourly) via retryAfterMs(detail, attempt) - the core still
-    // clamps it to the same ramp, so hits against a closed bucket stay
-    // seconds-to-minutes apart, never a burst and never a long hang.
-    // The 2-retry cap bounds the total spam against a closed bucket.
+    // Rudder/Ptero limit waits: provider/stated total in 5-15s chunks (sleepChunks below), then auto-continue.
     const MAX_LIMIT_RETRIES = 2;
     const LIMIT_WAIT_CAP_MS = 5 * 60 * 1000;
-    const SHORT_RAMP_IDS = new Set(["rudder", "ptero"]);
+    const maxLimitRetries = () => MAX_LIMIT_RETRIES;
     let limitRetries = 0;
-    let limitWaitSpentMs = 0;
-    const rampWaitMs = (attempt) => Math.min(2000 * Math.pow(4, attempt - 1), LIMIT_WAIT_CAP_MS);
     const limitWaitMs = (detail) => {
-      let own = 0;
-      if (typeof P.retryAfterMs === "function") {
-        own = Number(P.retryAfterMs(detail, limitRetries + 1)) || 0;
-      }
-      if (SHORT_RAMP_IDS.has(P.id)) {
-        const wanted = own > 0 ? own : rampWaitMs(limitRetries + 1);
-        const wait = Math.min(wanted, LIMIT_WAIT_CAP_MS - limitWaitSpentMs);
-        return wait > 0 ? wait : 0;
-      }
-      if (own > 0) return own;
-      const stated = ZS.parseRetryAfterMs(detail);
-      return stated > 0 ? stated : 0;
+      let own = 0; const hasOwnFn = typeof P.retryAfterMs === "function";
+      if (hasOwnFn) own = Number(P.retryAfterMs(detail, limitRetries + 1)) || 0;
+      if (SHORT_RAMP_IDS.has(P.id)) { const D = Math.max(own > 0 ? own : 0, ZS.parseRetryAfterMs(detail, Infinity)); return D > 0 ? D : 0; }
+      if (hasOwnFn && own === 0) return 0;
+      if (own > 0) return Math.min(own, LIMIT_WAIT_CAP_MS);
+      const statedRaw = ZS.parseRetryAfterMs(detail, Infinity);
+      if (statedRaw > LIMIT_WAIT_CAP_MS) return 0;
+      return statedRaw > 0 ? statedRaw : 0;
     };
     ui.showStop(true);
     P.setInputLock(true); // prevent user from typing while the agent is active
     ui.inputCover(true);  // keep the "Agent is working" cover up for the WHOLE loop
     diag("loop.start", { base });
-    // Watchdog: if the tab is visible, no tool is running and NOTHING has changed
-    // (turn counts, stream length, generating flag) for WD_STALL_MS, the loop is
-    // stuck waiting. Stop it so the cover and Stop button are released by the
-    // finally block below, and tell the user instead of leaving a dead bar.
+    // Watchdog: visible tab, no tool running, and NOTHING changed (turn counts,
+    // stream length, generating flag) for WD_STALL_MS means the loop is stuck.
+    // Stop it so the finally block releases the cover/Stop and tell the user.
     const WD_STALL_MS = 180000;
-    let _wdSig = "", _wdTimer = null, _wdObs = null;
+    let _wdSig = "", _wdTimer = null, _wdObs = null, _limitSleepUntil = 0;
     const _wdArm = () => {
       clearTimeout(_wdTimer);
       if (!A.running) return;
       _wdTimer = setTimeout(() => {
         if (!A.running) return;
         if (document.hidden || A.parked || A.toolRunning || A.injecting) { _wdArm(); return; }
+        if (Date.now() < _limitSleepUntil) { _wdArm(); return; }
         const sig = [P.assistantCount(), P.userCount(), P.streamLen ? P.streamLen() : 0, P.isGenerating() ? 1 : 0].join("|");
         if (sig !== _wdSig) { _wdSig = sig; _wdArm(); return; }
         diag("loop.watchdog", { sig });
@@ -1030,6 +1022,8 @@
       if (_wdObs) { _wdObs.disconnect(); _wdObs = null; }
       document.removeEventListener("visibilitychange", _wdArm);
     };
+    const sleepLimit = async (ms) => { _wdSig = "limit-sleep"; const end = Date.now() + ms; _limitSleepUntil = end; while (!A.stop && Date.now() < end) await sleep(Math.min(1000, end - Date.now())); };
+    const sleepChunks = async (ms) => { let left = ms; while (!A.stop && left > 0) { let step = Math.min(left, 5000 + Math.random() * 10000); if (step < 5000) step = 5000; await sleepLimit(step); left -= step; } };
     try {
       while (!A.stop) {
         // Gate the WHOLE cycle on tab visibility. We only advance - read the
@@ -1058,36 +1052,31 @@
         if (res.kind === "context_limit") {
           const detail = res.detail || `${P.displayName} reached its context limit.`;
           const waitMs = limitWaitMs(detail);
-          if (waitMs && limitRetries < MAX_LIMIT_RETRIES && !A.stop) {
+          if (waitMs && limitRetries < maxLimitRetries() && !A.stop) {
             limitRetries++;
-            limitWaitSpentMs += waitMs;
             diag("loop.limitRetry", { attempt: limitRetries, waitMs });
             ui.banner("limit", `${P.displayName} rate limited`, detail, { countdownMs: waitMs });
-            await sleep(waitMs + 500);
+            await sleepChunks(waitMs);
             if (A.stop) break;
-            // The limit notice consumed the pending turn; nudge the model to
-            // resume from the tool result it already has. Do NOT pass `base`
-            // here - that is the assistant count, not prompt text.
+            // Limit notice consumed the pending turn; nudge to resume from the tool result.
+            // Do NOT pass `base` (assistant count, not prompt text).
             base = await submitAndGetBase(ZS.FEEDBACK.limitRetry);
             continue;
           }
-          // Only a retry that gives up is a loop error (A2A reads this), so it
-          // must not be set before a retry that may succeed.
+          // Only a giving-up retry is a loop error (A2A reads this); do not set it before a retry that may succeed.
           A.lastLoopError = detail;
           ui.banner("limit", `${P.displayName} reached its context limit`, detail + " New chat.");
           break;
         }
         if (res.kind === "too_long") {
-          // A too_long reply that is actually an hourly-quota notice (Ptero)
-          // is retryable: wait for the reset instead of ending the task.
-          // A genuine "conversation too long" still ends immediately.
+          // too_long that is an hourly-quota notice (Ptero) is retryable (wait for reset);
+          // a genuine "conversation too long" still ends immediately.
           const waitMs = limitWaitMs(res.text || res.detail || "");
-          if (waitMs && limitRetries < MAX_LIMIT_RETRIES && !A.stop) {
+          if (waitMs && limitRetries < maxLimitRetries() && !A.stop) {
             limitRetries++;
-            limitWaitSpentMs += waitMs;
             diag("loop.limitRetry", { attempt: limitRetries, waitMs, via: "too_long" });
             ui.banner("limit", `${P.displayName} rate limited`, `Limit - retrying in ${waitMs < 60000 ? Math.max(1, Math.round(waitMs / 1000)) + "s" : Math.max(1, Math.round(waitMs / 60000)) + " min"}.`, { countdownMs: waitMs });
-            await sleep(waitMs + 500);
+            await sleepChunks(waitMs);
             if (A.stop) break;
             base = await submitAndGetBase(ZS.FEEDBACK.limitRetry);
             continue;
@@ -1163,8 +1152,8 @@
             "Too long. Try shorter.");
           break;
         }
-        truncCount = 0;
-        emptyCount = 0;
+        truncCount = 0; emptyCount = 0;
+        limitRetries = 0;
 
         if (res.kind === "parse_error") {
           // The command turn ended in a parse error - it NEVER ran. Paint its chip
@@ -1963,12 +1952,22 @@
       if (selectedTargetId === "vscode") await loadWorkspaceSkills();
       if (!alive()) return;
       const prompt = systemPrompt();
-      const base = await submitAndGetBase(prompt);
+      let base = await submitAndGetBase(prompt);
       if (!alive()) return;
-      // (syncSessionState pins A.startingKey to the conversation id once the chat
-      // has content, and aborts this bootstrap if the user opens a new empty chat.)
+      // (syncSessionState pins A.startingKey once the chat has content; aborts bootstrap on a new empty chat.)
       decorate.sweep(); // show the animated "Starting Up" chip immediately
-      const startRes = await waitForResponse(base);
+      let startRes = await waitForResponse(base);
+      let bootLimitRetries = 0;
+      while (SHORT_RAMP_IDS.has(P.id) && !A.stop && alive() && (startRes.kind === "context_limit" || startRes.kind === "too_long") && bootLimitRetries < 2) {
+        const text = startRes.text || startRes.detail || "";
+        const D = Math.max(typeof P.retryAfterMs === "function" ? Number(P.retryAfterMs(text, 1)) || 0 : 0, ZS.parseRetryAfterMs(text, Infinity));
+        if (!D) break;
+        bootLimitRetries++;
+        ui.banner("limit", `${P.displayName} rate limited`, startRes.detail || startRes.text || `${P.displayName} reached its limit.`, { countdownMs: D }); diag("start.limitRetry", { kind: startRes.kind, waitMs: D });
+        await sleepChunks(D);
+        if (!alive() || A.stop) return; base = await submitAndGetBase(prompt); if (!alive()) return;
+        startRes = await waitForResponse(base);
+      }
       if (!alive()) return;
       // The user halted the bootstrap (our Stop or the site's native stop). Do
       // NOT declare the session ready - abort quietly so "Start" stays available.
@@ -3394,7 +3393,7 @@
     clearTimeout(_sysResendTimer);
     if (!sysResendDue() || !A.started || A.running || A.starting || A.injecting) return;
     if (document.hidden || A.userStopped) return;
-    const wait = Math.max(500, SYS_FALLBACK_IDLE_MS - (Date.now() - (A.lastGenAt || 0)));
+    const wait = Math.min(15000, Math.max(5000, SYS_FALLBACK_IDLE_MS - (Date.now() - (A.lastGenAt || 0))));
     _sysResendTimer = setTimeout(async () => {
       _sysResendTimer = null;
       if (!sysResendDue()) return;

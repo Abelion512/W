@@ -62,6 +62,7 @@ const ZSProvider = (() => {
         "please.{0,30}(start|cr\\u00e9er).{0,20}(new|nouveau).{0,20}(chat|conversation)",
         "(token|context).{0,10}limit",
         "maximum.{0,20}context",
+        "daily.{0,15}quota",
         "\\u4e0a\\u4e0b\\u6587.{0,10}(\\u8d85\\u51fa|\\u8fc7\\u957f|\\u9650\\u5236)",
       ].join("|"),
       "i"

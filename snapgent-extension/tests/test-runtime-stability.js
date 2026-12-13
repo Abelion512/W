@@ -469,6 +469,7 @@ function testUiTeardownAndReinit() {
 
 function testUnloadWiringInMain() {
   const mainSource = read("core/main.js");
+  const domEngineSource = read("core/dom-engine.js");
   const popupSource = read("popup.js");
   check("main.js has one guarded unload teardown",
     /let tornDown = false;/.test(mainSource) &&
@@ -489,6 +490,67 @@ function testUnloadWiringInMain() {
   check("popup clears its poll on pagehide",
     /const refreshTimer = setInterval\(refresh, 2000\)/.test(popupSource) &&
     /window\.addEventListener\("pagehide", \(\) => clearInterval\(refreshTimer\), \{ once: true \}\)/.test(popupSource));
+  check("main.js caps Rudder+Ptero limit retries at 2 like others",
+    /const maxLimitRetries = \(\) => MAX_LIMIT_RETRIES;/.test(mainSource) &&
+    !/SHORT_RAMP_IDS\.has\(P\.id\) \? Infinity/.test(mainSource) &&
+    !/MAX_SHORT_RAMP/.test(mainSource) &&
+    (mainSource.match(/limitRetries < maxLimitRetries\(\)/g) || []).length === 2);
+  check("main.js resets limit budget after a successful turn",
+    /truncCount = 0;\s*emptyCount = 0;\s*limitRetries = 0;/.test(mainSource) &&
+    !/limitWaitSpentMs/.test(mainSource));
+  check("main.js respects provider retryAfterMs 0 for non-short ids only",
+    /hasOwnFn/.test(mainSource) &&
+    /hasOwnFn && own === 0\) return 0;/.test(mainSource) &&
+    mainSource.indexOf("SHORT_RAMP_IDS.has(P.id)) { const D") < mainSource.indexOf("hasOwnFn && own === 0"));
+  check("main.js short limit wait is max(provider, stated uncapped); non-short stated over cap gives 0",
+    /const D = Math\.max\(own > 0 \? own : 0, ZS\.parseRetryAfterMs\(detail, Infinity\)\); return D > 0 \? D : 0;/.test(mainSource) &&
+    /const statedRaw = ZS\.parseRetryAfterMs\(detail, Infinity\);/.test(mainSource) &&
+    /if \(statedRaw > LIMIT_WAIT_CAP_MS\) return 0;/.test(mainSource) &&
+    !/LIMIT_WAIT_CAP_MS - limitWaitSpentMs/.test(mainSource) &&
+    !/limitWaitSpentMs|rampWaitMs/.test(mainSource));
+  check("main.js clamps non-ramp own wait to the limit cap",
+    /if \(own > 0\) return Math\.min\(own, LIMIT_WAIT_CAP_MS\);/.test(mainSource));
+  check("main.js limit sleepChunks waits the total in 5-15s chunks, stop-responsive, watchdog-shielded",
+    /const sleepChunks = async \(ms\) => \{ let left = ms; while \(!A\.stop && left > 0\) \{ let step = Math\.min\(left, 5000 \+ Math\.random\(\) \* 10000\); if \(step < 5000\) step = 5000; await sleepLimit\(step\); left -= step; \} \};/.test(mainSource) &&
+    (mainSource.match(/const sleepChunks =/g) || []).length === 2 &&
+    (mainSource.match(/await sleepChunks\(waitMs\);/g) || []).length === 2 &&
+    (mainSource.match(/await sleepChunks\(D\);/g) || []).length === 1 &&
+    (mainSource.match(/countdownMs: waitMs/g) || []).length === 2 &&
+    !/await sleepLimit\(waitMs\);/.test(mainSource) &&
+    /const sleepLimit = async \(ms\) => \{ _wdSig = "limit-sleep";/.test(mainSource) &&
+    /Date\.now\(\) < _limitSleepUntil/.test(mainSource));
+  const bootAt = mainSource.indexOf("let startRes = await waitForResponse(base);");
+  const bootRegion = bootAt >= 0 ? mainSource.slice(bootAt, bootAt + 1600) : "";
+  check("main.js bootstrap waits provider/stated total in 5-15s chunks, same prompt, capped at 2 resubmits",
+    bootAt >= 0 &&
+    bootRegion.includes('while (SHORT_RAMP_IDS.has(P.id) && !A.stop && alive() && (startRes.kind === "context_limit" || startRes.kind === "too_long") && bootLimitRetries < 2)') &&
+    bootRegion.includes("bootLimitRetries++;") &&
+    bootRegion.includes("const D = Math.max(") &&
+    bootRegion.includes('Number(P.retryAfterMs(text, 1)) || 0') &&
+    bootRegion.includes("ZS.parseRetryAfterMs(text, Infinity)") &&
+    bootRegion.includes("countdownMs: D") &&
+    bootRegion.includes("await sleepChunks(D);") &&
+    !bootRegion.includes("await sleepLimit(waitMs);") &&
+    bootRegion.includes("base = await submitAndGetBase(prompt);") &&
+    bootRegion.includes("startRes = await waitForResponse(base);") &&
+    bootRegion.includes('ui.banner("limit", `${P.displayName} rate limited`'));
+  check("main.js paces Rudder+Ptero sends 5-15s randomized in the submit path",
+    !/lastSendAt/.test(mainSource) &&
+    /async function jitterBeforeSend\(\) \{\s*if \(SHORT_RAMP_IDS\.has\(P\.id\)\)/.test(mainSource) &&
+    /const waitMs = 5000 \+ Math\.random\(\) \* 10000;/.test(mainSource) &&
+    /while \(!A\.stop && Date\.now\(\) < end\) await sleep\(Math\.min\(1000, end - Date\.now\(\)\)\);/.test(mainSource) &&
+    /await jitterBeforeSend\(\);[\s\S]{0,200}P\.typeAndSend\(/.test(domEngineSource) &&
+    /P\.id === "deepseek" \? \[1500, 4000\] : SEND_JITTER_MS/.test(mainSource));
+  check("main.js gates Rudder+Ptero sends via bg cadence race (2000ms) with local fallback",
+    /bg\(\{ type: "zs-acquire-send-slot", provider: P\.id \}\)/.test(mainSource) &&
+    /Promise\.race\(\[bg\(\{ type: "zs-acquire-send-slot", provider: P\.id \}\), sleep\(2000\)\.then\(\(\) => null\)\]\)\.catch\(\(\) => null\)/.test(mainSource) &&
+    /if \(r && r\.ok && Number\.isFinite\(r\.waitMs\)\)/.test(mainSource) &&
+    /diag\("send\.cadence", \{ provider: P\.id, waitMs: r\.waitMs, gapMs: r\.gapMs \}\);/.test(mainSource) &&
+    /while \(!A\.stop && left > 0\) \{ const step = Math\.min\(250, left\); await sleep\(step\); left -= step; \}/.test(mainSource) &&
+    /const waitMs = 5000 \+ Math\.random\(\) \* 10000;/.test(mainSource) &&
+    /while \(!A\.stop && Date\.now\(\) < end\) await sleep\(Math\.min\(1000, end - Date\.now\(\)\)\);/.test(mainSource));
+  check("main.js defines SHORT_RAMP_IDS exactly once",
+    (mainSource.match(/const SHORT_RAMP_IDS = new Set\(\["rudder", "ptero"\]\);/g) || []).length === 1);
 }
 
 // ── Area 4: malformed and oversized bridge frames ──────────────────────────

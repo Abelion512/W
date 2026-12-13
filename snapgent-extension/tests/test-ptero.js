@@ -387,21 +387,51 @@ const ok = (name, cond, detail) => {
   ok("isTooLongMsg matches Ptero context/hourly limit notices",
     P.isTooLongMsg("Hourly token limit reached (1,000,000 tokens per hour)") &&
     P.isTooLongMsg("Conversation is too long for context limit"));
-  ok("retryAfterMs for the hourly notice is capped at 5 min, never the full hour",
-    P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).") > 0 &&
-    P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).") <= 5 * 60 * 1000,
-    P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour)."));
-  ok("retryAfterMs starts in seconds and grows with the attempt (ramps, no long hang)",
-    P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 1) <= 30000 &&
-    P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 2) >=
-      P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 1) &&
-    P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 9) <= 5 * 60 * 1000,
-    { a1: P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 1),
-      a2: P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 2) });
+  {
+    // Pinned clock: hourly waits until the next hour, uncapped, at every attempt.
+    const realNow = Date.now;
+    const hourStart = Math.floor(realNow() / 3600000) * 3600000;
+    Date.now = () => hourStart + 600000; // 10 min into the hour
+    const a1 = P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 1);
+    const a2 = P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 2);
+    const a9 = P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 9);
+    Date.now = realNow;
+    ok("retryAfterMs hourly is ~3000000 (untilNextHour) at every attempt at hour+10min",
+      Math.abs(a1 - 3000000) <= 2000 && a2 === a1 && a9 === a1, { a1, a2, a9 });
+  }
   ok("retryAfterMs returns 0 for non-limit text (no wait injected)",
     P.retryAfterMs("Conversation is too long for context limit") === 0 &&
     P.hasHourlyLimit("Hourly token limit reached") === true &&
     P.hasHourlyLimit("Conversation is too long for context limit") === false);
+  ok("retryAfterMs returns 0 for generic busy notices (hourly only waits)",
+    P.retryAfterMs("Ptero a bit busy, please try again", 1) === 0 &&
+    P.retryAfterMs("Ptero a bit busy, please try again", 2) === 0 &&
+    P.retryAfterMs("Conversation is too long for context limit", 1) === 0 &&
+    P.retryAfterMs("Conversation too long, please try again", 1) === 0,
+    { a1: P.retryAfterMs("Ptero a bit busy, please try again", 1),
+      a2: P.retryAfterMs("Ptero a bit busy, please try again", 2),
+      busyTooLong: P.retryAfterMs("Conversation too long, please try again", 1) });
+  ok("hasHourlyLimit needs hourly/token limit or per-hour+1,000,000 together",
+    P.hasHourlyLimit("Costs 5 dollars per hour") === false &&
+    P.hasHourlyLimit("You have 1,000,000 tokens") === false &&
+    P.hasHourlyLimit("Hourly token limit reached (1,000,000 tokens per hour)") === true);
+  ok("retryAfterMs returns 0 for bare per-hour / 1,000,000 prose even with try again",
+    P.retryAfterMs("Costs 5 dollars per hour") === 0 &&
+    P.retryAfterMs("Shipping costs $5 per hour, try again tomorrow") === 0 &&
+    P.retryAfterMs("You have 1,000,000 tokens, please try again") === 0);
+  ok("retryAfterMs returns 0 for char-cap notice even with Please try again",
+    P.retryAfterMs("This message is 5,001 characters; the limit is 4,000. Please try again.") === 0);
+  ok("isTooLongMsg matches multiline Conversation too long",
+    P.isTooLongMsg("Conversation\ntoo long"));
+  {
+    const realNow = Date.now;
+    const hourStart = Math.floor(realNow() / 3600000) * 3600000;
+    Date.now = () => hourStart + 3600000 - 120000;
+    const aligned = P.retryAfterMs("Hourly token limit reached (1,000,000 tokens per hour).", 1);
+    Date.now = realNow;
+    ok("retryAfterMs hourly is ~120000 (untilNextHour) 2min before the hour",
+      Math.abs(aligned - 120000) <= 2000, aligned);
+  }
 }
 
 // 6. promptExtra reminds model to keep JSON blocks compact (<12 lines) and avoid built-in actions
