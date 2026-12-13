@@ -37,7 +37,7 @@ const ZSProvider = (() => {
   const RE = {
     turnError: /^(?:\u26a0\ufe0f?\s*|(?:tls\s+connect\s+|api\s+|ssl\s+)?error:\s*)/i,
     pteroNotice: /cookie check failed|ptero a bit busy|hourly limit|token limit|per hour|1,000,000|tls connect error|all models are currently unavailable|rate limited by provider|free allowance/i,
-    tooLong: /conversation.{0,30}(too long|limit)|context.{0,20}limit|hourly limit|token limit|per hour|1,000,000/i,
+    tooLong: /conversation[\s\S]{0,30}(too long|limit)|context[\s\S]{0,20}limit|hourly limit|token limit|per hour|1,000,000/i,
     busy: /ptero a bit busy|cookie check failed|rate.?limit|rate limited by provider|free allowance|too many requests|hourly limit|token limit|per hour|1,000,000|tls connect error|all models are currently unavailable|try again|temporarily unavailable/i,
   };
 
@@ -365,28 +365,30 @@ const ZSProvider = (() => {
   }
   const isTooLongMsg = (text) => RE.tooLong.test(text || "");
   // The core ramps the wait (seconds first, capped at 5 min total across
-  // retries) for Rudder+Ptero. Ptero's own hint is "the bucket frees at the
-  // next clock hour"; the FIRST retry only needs a short settle - a later
-  // retry that still hits the limit waits longer. So retryAfterMs grows with
-  // the attempt the core passes in: attempt 1 = ~10s, attempt 2 = ~40s,
-  // then it keeps doubling toward the core's 5-min ceiling. The core also
-  // clamps whatever we return, so this can never sleep out the whole hour.
+  // retries) for Rudder+Ptero. Ptero's bucket frees at the next clock hour:
+  // when the reset is within RETRY_MAX_MS, retry exactly at the reset (the
+  // core clamps to its remaining spend); otherwise retryAfterMs grows with
+  // the attempt (~10s, ~40s, ...) toward the core's 5-min ceiling, so it
+  // can never sleep out the whole hour.
   // Generic busy notices (not hourly, not a genuine context-too-long) get a
   // short settle ramp instead: attempt 1 ~3s, attempt 2 ~12s, growing x4.
   const RETRY_BASE_MS = 10000;
   const RETRY_MAX_MS = 5 * 60 * 1000;
-  const HOURLY_RE = /hourly limit|token limit|per hour|1,000,000/i;
-  const hasHourlyLimit = (text) => HOURLY_RE.test(text || "");
+  const HOURLY_RE = /hourly\s+limit|token\s+limit/i;
+  const hasHourlyLimit = (text) => HOURLY_RE.test(text || "") ||
+    (/per hour/i.test(text || "") && /1,000,000/.test(text || ""));
   const retryAfterMs = (text, attempt) => {
     const n = Math.max(1, Number(attempt) || 1);
     if (hasHourlyLimit(text)) {
       const ramp = RETRY_BASE_MS * Math.pow(4, n - 1);
       const intoHour = Date.now() % 3600000;
       const untilNextHour = intoHour === 0 ? 1000 : 3600000 - intoHour + 1000;
+      if (untilNextHour <= RETRY_MAX_MS) return untilNextHour;
       return Math.min(ramp, untilNextHour, RETRY_MAX_MS);
     }
+    if (/per hour|1,000,000/i.test(text || "")) return 0;
     if (RE.busy.test(text || "") &&
-        !/conversation[\s\S]{0,30}(too long|limit)|context[\s\S]{0,20}limit/i.test(text || "")) {
+        !/conversation[\s\S]{0,30}(too long|limit)|context[\s\S]{0,20}limit|message is[\s\S]{0,40}characters/i.test(text || "")) {
       return Math.min(3000 * Math.pow(4, n - 1), RETRY_MAX_MS);
     }
     return 0;

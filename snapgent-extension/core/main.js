@@ -960,15 +960,11 @@
     // Re-send the command list after this many successful tool calls. Kept high
     // so the reminder does not bloat the context too often.
     const REMIND_TOOLS_EVERY = 20;
-    // A site rate limit is retryable after a SHORT capped wait. Cap it so a
-    // stuck provider cannot keep the loop alive forever - and so the loop
-    // never sleeps out a full hourly window (tens of minutes) in one go.
-    // Rudder + Ptero get a gentle ramp instead: first retry waits seconds,
-    // later retries grow, and NO single wait (nor total) exceeds 5 min. A
-    // provider may declare its own wait (Ptero hourly) via retryAfterMs(detail, attempt) -
-    // the core still clamps it to the same ramp. Budget is per-incident,
-    // not lifetime (reset on success): Rudder+Ptero 4 retries, others 2.
-    // A provider retryAfterMs of 0 means "not retryable" - end immediately.
+    // Rate limit: short capped retry, never forever. Rudder+Ptero ramp
+    // (seconds first, growing) under a 5-min per-incident total (reset on
+    // success; 4 retries vs 2 others). A stated site time is a floor on the
+    // own/ramp wait, still clamped to the remaining 5 min. retryAfterMs 0
+    // = not retryable, end immediately.
     const MAX_LIMIT_RETRIES = 2, MAX_SHORT_RAMP_RETRIES = 4;
     const LIMIT_WAIT_CAP_MS = 5 * 60 * 1000;
     const SHORT_RAMP_IDS = new Set(["rudder", "ptero"]);
@@ -982,11 +978,11 @@
       if (hasOwnFn) own = Number(P.retryAfterMs(detail, limitRetries + 1)) || 0;
       if (hasOwnFn && own === 0) return 0;
       if (SHORT_RAMP_IDS.has(P.id)) {
-        const wanted = own > 0 ? own : rampWaitMs(limitRetries + 1);
+        const wanted = Math.max(own > 0 ? own : rampWaitMs(limitRetries + 1), ZS.parseRetryAfterMs(detail));
         const wait = Math.min(wanted, LIMIT_WAIT_CAP_MS - limitWaitSpentMs);
         return wait > 0 ? wait : 0;
       }
-      if (own > 0) return own;
+      if (own > 0) return Math.min(own, LIMIT_WAIT_CAP_MS);
       const stated = ZS.parseRetryAfterMs(detail);
       return stated > 0 ? stated : 0;
     };
@@ -999,13 +995,14 @@
     // stuck waiting. Stop it so the cover and Stop button are released by the
     // finally block below, and tell the user instead of leaving a dead bar.
     const WD_STALL_MS = 180000;
-    let _wdSig = "", _wdTimer = null, _wdObs = null;
+    let _wdSig = "", _wdTimer = null, _wdObs = null, _limitSleepUntil = 0;
     const _wdArm = () => {
       clearTimeout(_wdTimer);
       if (!A.running) return;
       _wdTimer = setTimeout(() => {
         if (!A.running) return;
         if (document.hidden || A.parked || A.toolRunning || A.injecting) { _wdArm(); return; }
+        if (Date.now() < _limitSleepUntil) { _wdArm(); return; }
         const sig = [P.assistantCount(), P.userCount(), P.streamLen ? P.streamLen() : 0, P.isGenerating() ? 1 : 0].join("|");
         if (sig !== _wdSig) { _wdSig = sig; _wdArm(); return; }
         diag("loop.watchdog", { sig });
@@ -1030,6 +1027,7 @@
       if (_wdObs) { _wdObs.disconnect(); _wdObs = null; }
       document.removeEventListener("visibilitychange", _wdArm);
     };
+    const sleepLimit = async (ms) => { _wdSig = "limit-sleep"; const end = Date.now() + ms; _limitSleepUntil = end; while (!A.stop && Date.now() < end) await sleep(Math.min(1000, end - Date.now())); };
     try {
       while (!A.stop) {
         // Gate the WHOLE cycle on tab visibility. We only advance - read the
@@ -1063,7 +1061,7 @@
             limitWaitSpentMs += waitMs;
             diag("loop.limitRetry", { attempt: limitRetries, waitMs });
             ui.banner("limit", `${P.displayName} rate limited`, detail, { countdownMs: waitMs });
-            await sleep(waitMs + 500);
+            await sleepLimit(waitMs + 500);
             if (A.stop) break;
             // The limit notice consumed the pending turn; nudge the model to
             // resume from the tool result it already has. Do NOT pass `base`
@@ -1087,7 +1085,7 @@
             limitWaitSpentMs += waitMs;
             diag("loop.limitRetry", { attempt: limitRetries, waitMs, via: "too_long" });
             ui.banner("limit", `${P.displayName} rate limited`, `Limit - retrying in ${waitMs < 60000 ? Math.max(1, Math.round(waitMs / 1000)) + "s" : Math.max(1, Math.round(waitMs / 60000)) + " min"}.`, { countdownMs: waitMs });
-            await sleep(waitMs + 500);
+            await sleepLimit(waitMs + 500);
             if (A.stop) break;
             base = await submitAndGetBase(ZS.FEEDBACK.limitRetry);
             continue;

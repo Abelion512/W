@@ -420,6 +420,11 @@ function ok(name, condition, detail = "") {
   ok("retryAfterMs returns 0 for genuine too-long/char-cap notices",
     P.retryAfterMs("Conversation too long. Start a new chat.") === 0 &&
     P.retryAfterMs("This message is 5,001 characters; the limit is 4,000. Shorten it, or send it in parts.") === 0);
+  ok("retryAfterMs returns 0 for too-long/char-cap even with try again",
+    P.retryAfterMs("Conversation too long, please try again") === 0 &&
+    P.retryAfterMs("This message is 5,001 characters; the limit is 4,000. Please try again.") === 0);
+  ok("isTooLongMsg matches multiline Conversation too long",
+    P.isTooLongMsg("Conversation\ntoo long"));
 
   // Compact prompt must actually fit Rudder's cap.
   const ZS = new Function(

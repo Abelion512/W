@@ -110,7 +110,7 @@ const PROVIDER_CAPABILITIES = {
 // open tab instead of sending every later task into the same dead provider.
 // An explicit `provider` pin still wins: callers that test a specific site
 // must be able to see its limit message for themselves.
-const LIMIT_RE = /(quota|rate.?limit|rate limited|too many requests|free tier|free allowance|limit reached|usage limit|daily limit|hourly limit|token limit|per hour|1,000,000|try again in|resets? (?:in|at)|captcha|sign in to continue)/i;
+const LIMIT_RE = /(quota|rate.?limit|rate limited|too many requests|free tier|free allowance|limit reached|usage limit|daily limit|hourly\s+limit|token\s+limit|per hour|1,000,000|try again in|resets? (?:in|at)|captcha|sign in to continue)/i;
 const LIMIT_COOLDOWN_MS = 60 * 60 * 1000;
 // Rudder's chat is unlimited, so a limit-shaped error there (its per-message
 // character cap, a transient busy notice) must never sideline it from routing.
@@ -130,7 +130,7 @@ function limitCooldownMs(error, provider) {
   // the content loop ramps its own retries toward the same 5-min ceiling, so
   // Ptero re-enters routing quickly instead of disappearing for the rest of
   // the hour - and no burst of sends hammers a still-closed bucket.
-  if (provider === "ptero" && /hourly|per hour|token limit|1,000,000/i.test(text)) {
+  if (provider === "ptero" && /hourly|per hour|token\s+limit|1,000,000/i.test(text)) {
     const intoHour = Date.now() % LIMIT_COOLDOWN_MS;
     const untilNextHour = intoHour === 0 ? 1000 : LIMIT_COOLDOWN_MS - intoHour + 1000;
     const firstHit = !limitedUntil.has(provider) || limitedUntil.get(provider) <= Date.now();

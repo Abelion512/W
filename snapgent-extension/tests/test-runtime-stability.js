@@ -497,6 +497,14 @@ function testUnloadWiringInMain() {
   check("main.js respects provider retryAfterMs 0 as not retryable",
     /hasOwnFn/.test(mainSource) &&
     /hasOwnFn && own === 0\) return 0;/.test(mainSource));
+  check("main.js short-ramp limit wait floors at the stated site time",
+    /Math\.max\(own > 0 \? own : rampWaitMs\(limitRetries \+ 1\), ZS\.parseRetryAfterMs\(detail\)\)/.test(mainSource));
+  check("main.js clamps non-ramp own wait to the limit cap",
+    /if \(own > 0\) return Math\.min\(own, LIMIT_WAIT_CAP_MS\);/.test(mainSource));
+  check("main.js limit sleep is chunked, stop-responsive, and watchdog-shielded",
+    /const sleepLimit = async \(ms\) => \{ _wdSig = "limit-sleep";/.test(mainSource) &&
+    (mainSource.match(/await sleepLimit\(waitMs \+ 500\);/g) || []).length === 2 &&
+    /Date\.now\(\) < _limitSleepUntil/.test(mainSource));
 }
 
 // ── Area 4: malformed and oversized bridge frames ──────────────────────────
