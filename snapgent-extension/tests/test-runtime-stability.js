@@ -502,15 +502,26 @@ function testUnloadWiringInMain() {
     /hasOwnFn && own === 0\) return 0;/.test(mainSource));
   check("main.js Rudder+Ptero reactive pause is 5-15s with no spend/ramp clamp",
     /if \(SHORT_RAMP_IDS\.has\(P\.id\)\) return 5000 \+ Math\.random\(\) \* 10000;/.test(mainSource) &&
-    (mainSource.match(/5000 \+ Math\.random\(\) \* 10000/g) || []).length === 2 &&
+    (mainSource.match(/5000 \+ Math\.random\(\) \* 10000/g) || []).length === 3 &&
     !/LIMIT_WAIT_CAP_MS - limitWaitSpentMs/.test(mainSource) &&
     !/rampWaitMs|statedRaw/.test(mainSource));
   check("main.js clamps non-ramp own wait to the limit cap",
     /if \(own > 0\) return Math\.min\(own, LIMIT_WAIT_CAP_MS\);/.test(mainSource));
   check("main.js limit sleep is chunked, stop-responsive, and watchdog-shielded",
     /const sleepLimit = async \(ms\) => \{ _wdSig = "limit-sleep";/.test(mainSource) &&
-    (mainSource.match(/await sleepLimit\(waitMs\);/g) || []).length === 2 &&
+    (mainSource.match(/await sleepLimit\(waitMs\);/g) || []).length === 3 &&
     /Date\.now\(\) < _limitSleepUntil/.test(mainSource));
+  const bootAt = mainSource.indexOf("let startRes = await waitForResponse(base);");
+  const bootRegion = bootAt >= 0 ? mainSource.slice(bootAt, bootAt + 1200) : "";
+  check("main.js bootstrap pause-continues on Rudder+Ptero limit (5-15s sleepLimit, same prompt, retryAfterMs>0 only)",
+    bootAt >= 0 &&
+    bootRegion.includes('while (SHORT_RAMP_IDS.has(P.id) && !A.stop && alive() && (startRes.kind === "context_limit" || startRes.kind === "too_long")') &&
+    bootRegion.includes('Number(P.retryAfterMs(startRes.text || startRes.detail || "", 1)) > 0') &&
+    bootRegion.includes("const waitMs = 5000 + Math.random() * 10000;") &&
+    bootRegion.includes("await sleepLimit(waitMs);") &&
+    bootRegion.includes("base = await submitAndGetBase(prompt);") &&
+    bootRegion.includes("startRes = await waitForResponse(base);") &&
+    bootRegion.includes('ui.banner("limit", `${P.displayName} rate limited`'));
   check("main.js paces Rudder+Ptero sends 5-15s randomized in the submit path",
     !/lastSendAt/.test(mainSource) &&
     /async function jitterBeforeSend\(\) \{\s*if \(SHORT_RAMP_IDS\.has\(P\.id\)\)/.test(mainSource) &&

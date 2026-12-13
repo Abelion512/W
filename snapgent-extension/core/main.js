@@ -37,6 +37,7 @@
   // same 5-15s pause → auto-continue while work remains (burst = RPM, e.g. 60/min).
   const SEND_JITTER_MS = [400, 1400]; // [min, max] ms, randomized per send
   const SHORT_RAMP_IDS = new Set(["rudder", "ptero"]);
+  const sleepLimit = async (ms) => { const end = Date.now() + ms; while (!A.stop && Date.now() < end) await sleep(Math.min(1000, end - Date.now())); };
   async function jitterBeforeSend() {
     if (SHORT_RAMP_IDS.has(P.id)) {
       const waitMs = 5000 + Math.random() * 10000;
@@ -1955,12 +1956,18 @@
       if (selectedTargetId === "vscode") await loadWorkspaceSkills();
       if (!alive()) return;
       const prompt = systemPrompt();
-      const base = await submitAndGetBase(prompt);
+      let base = await submitAndGetBase(prompt);
       if (!alive()) return;
-      // (syncSessionState pins A.startingKey to the conversation id once the chat
-      // has content, and aborts this bootstrap if the user opens a new empty chat.)
+      // (syncSessionState pins A.startingKey once the chat has content; aborts bootstrap on a new empty chat.)
       decorate.sweep(); // show the animated "Starting Up" chip immediately
-      const startRes = await waitForResponse(base);
+      let startRes = await waitForResponse(base);
+      while (SHORT_RAMP_IDS.has(P.id) && !A.stop && alive() && (startRes.kind === "context_limit" || startRes.kind === "too_long") && (typeof P.retryAfterMs !== "function" || Number(P.retryAfterMs(startRes.text || startRes.detail || "", 1)) > 0)) {
+        const waitMs = 5000 + Math.random() * 10000;
+        ui.banner("limit", `${P.displayName} rate limited`, startRes.detail || startRes.text || `${P.displayName} reached its limit.`, { countdownMs: waitMs }); diag("start.limitRetry", { kind: startRes.kind, waitMs });
+        await sleepLimit(waitMs);
+        if (!alive() || A.stop) return; base = await submitAndGetBase(prompt); if (!alive()) return;
+        startRes = await waitForResponse(base);
+      }
       if (!alive()) return;
       // The user halted the bootstrap (our Stop or the site's native stop). Do
       // NOT declare the session ready - abort quietly so "Start" stays available.
