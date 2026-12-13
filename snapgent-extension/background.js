@@ -112,6 +112,42 @@ const PROVIDER_CAPABILITIES = {
 const LIMIT_RE = /(quota|rate.?limit|rate limited|too many requests|free tier|free allowance|limit reached|usage limit|daily limit|hourly\s+limit|token\s+limit|per hour|1,000,000|try again in|resets? (?:in|at)|captcha|sign in to continue)/i;
 const LIMIT_COOLDOWN_MS = 60 * 60 * 1000;
 const limitedUntil = new Map(); // provider -> epoch ms
+const CADENCE_PROVIDERS = new Set(["rudder", "ptero"]);
+const CADENCE_KEY = "zsSendNextAt";
+const sendNextAt = new Map(); // provider -> epoch ms of next allowed send
+
+// Hydrate send cadence across MV3 evictions (bounded like promptMetaReady):
+// only near-future slots for gated providers survive a restart.
+const cadenceReady = new Promise((resolve) => {
+  let settled = false;
+  let timer = null;
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    if (timer) clearTimeout(timer);
+    resolve();
+  };
+  const load = (stored) => {
+    if (settled) return;
+    const saved = stored && stored[CADENCE_KEY];
+    if (saved && typeof saved === "object") {
+      const now = Date.now();
+      for (const [k, v] of Object.entries(saved)) {
+        if (CADENCE_PROVIDERS.has(k) && typeof v === "number" && v > now && v <= now + 300000) {
+          sendNextAt.set(k, v);
+        }
+      }
+    }
+    finish();
+  };
+  timer = setTimeout(finish, 500);
+  try {
+    const got = chrome.storage.local.get(CADENCE_KEY, load);
+    if (got && typeof got.then === "function") got.then(load).catch(finish);
+  } catch {
+    finish();
+  }
+});
 
 // A site may state its own cooldown ("in 31 s"). Use it so routing can return
 // to that provider as soon as the site allows, instead of a blanket hour.
@@ -1222,6 +1258,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         connect().catch(() => {});
         sendResponse({ ok: true });
         break;
+      case "zs-acquire-send-slot": {
+        const provider = String(msg.provider || "").toLowerCase();
+        if (!CADENCE_PROVIDERS.has(provider)) {
+          sendResponse({ ok: false, error: "not gated" });
+          break;
+        }
+        await cadenceReady;
+        // No await below until stamped: simultaneous acquires queue in order.
+        const now = Date.now();
+        const gap = 5000 + Math.random() * 10000;
+        const slot = Math.max(now, sendNextAt.get(provider) || 0);
+        sendNextAt.set(provider, slot + gap);
+        storageSet({ [CADENCE_KEY]: Object.fromEntries(sendNextAt) });
+        sendResponse({ ok: true, waitMs: slot - now, gapMs: Math.round(gap), slotEpoch: slot });
+        break;
+      }
       case "zs-wake-tab":
         if (sender && sender.tab && typeof sender.tab.id === "number") {
           await activateTab(sender.tab.id, 0);

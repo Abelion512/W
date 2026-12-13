@@ -541,6 +541,16 @@ function testUnloadWiringInMain() {
     /while \(!A\.stop && Date\.now\(\) < end\) await sleep\(Math\.min\(1000, end - Date\.now\(\)\)\);/.test(mainSource) &&
     /await jitterBeforeSend\(\);[\s\S]{0,200}P\.typeAndSend\(/.test(domEngineSource) &&
     /P\.id === "deepseek" \? \[1500, 4000\] : SEND_JITTER_MS/.test(mainSource));
+  check("main.js gates Rudder+Ptero sends via bg cadence race (2000ms) with local fallback",
+    /bg\(\{ type: "zs-acquire-send-slot", provider: P\.id \}\)/.test(mainSource) &&
+    /Promise\.race\(\[bg\(\{ type: "zs-acquire-send-slot", provider: P\.id \}\), sleep\(2000\)\.then\(\(\) => null\)\]\)\.catch\(\(\) => null\)/.test(mainSource) &&
+    /if \(r && r\.ok && Number\.isFinite\(r\.waitMs\)\)/.test(mainSource) &&
+    /diag\("send\.cadence", \{ provider: P\.id, waitMs: r\.waitMs, gapMs: r\.gapMs \}\);/.test(mainSource) &&
+    /while \(!A\.stop && left > 0\) \{ const step = Math\.min\(250, left\); await sleep\(step\); left -= step; \}/.test(mainSource) &&
+    /const waitMs = 5000 \+ Math\.random\(\) \* 10000;/.test(mainSource) &&
+    /while \(!A\.stop && Date\.now\(\) < end\) await sleep\(Math\.min\(1000, end - Date\.now\(\)\)\);/.test(mainSource));
+  check("main.js defines SHORT_RAMP_IDS exactly once",
+    (mainSource.match(/const SHORT_RAMP_IDS = new Set\(\["rudder", "ptero"\]\);/g) || []).length === 1);
 }
 
 // ── Area 4: malformed and oversized bridge frames ──────────────────────────

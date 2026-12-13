@@ -30,15 +30,19 @@
     });
   }
 
-  // ── Send pacing ──────────────────────────────────────────────────────────
-  // Back-to-back sends read as a loop; vary each wait (longer on DeepSeek, flagged account).
-  // Rudder/Ptero sends wait 5-15s; limit waits run the provider/stated total in 5-15s chunks, then auto-continue.
+  // ── Send pacing: varied per-send waits; Rudder/Ptero gated in bg (local 5-15s fallback), limits in 5-15s chunks.
   const SEND_JITTER_MS = [400, 1400]; // [min, max] ms, randomized per send
   const SHORT_RAMP_IDS = new Set(["rudder", "ptero"]);
   const sleepLimit = async (ms) => { const end = Date.now() + ms; while (!A.stop && Date.now() < end) await sleep(Math.min(1000, end - Date.now())); };
   const sleepChunks = async (ms) => { let left = ms; while (!A.stop && left > 0) { let step = Math.min(left, 5000 + Math.random() * 10000); if (step < 5000) step = 5000; await sleepLimit(step); left -= step; } };
   async function jitterBeforeSend() {
     if (SHORT_RAMP_IDS.has(P.id)) {
+      const r = await Promise.race([bg({ type: "zs-acquire-send-slot", provider: P.id }), sleep(2000).then(() => null)]).catch(() => null);
+      if (r && r.ok && Number.isFinite(r.waitMs)) {
+        diag("send.cadence", { provider: P.id, waitMs: r.waitMs, gapMs: r.gapMs });
+        let left = r.waitMs; while (!A.stop && left > 0) { const step = Math.min(250, left); await sleep(step); left -= step; }
+        return;
+      }
       const waitMs = 5000 + Math.random() * 10000;
       const end = Date.now() + waitMs;
       while (!A.stop && Date.now() < end) await sleep(Math.min(1000, end - Date.now()));
@@ -49,11 +53,8 @@
   }
 
   // ── Diagnostics ───────────────────────────────────────────────────────────
-  // Persistent, lightweight breadcrumb log of the agentic loop's key decisions
-  // (sends, response kinds, tool start/end, resumes, stops). Read back from the
-  // console (filter "[zs-diag]"). Kept in this closure only: this code runs in
-  // the extension's isolated world, but a DOM/global mirror would still expose
-  // prompts to the host site.
+  // Breadcrumb log (max 300) of loop decisions, read via console "[zs-diag]".
+  // Closure-only: a DOM/global mirror would expose prompts to the host site.
   const ZS_DIAG_MAX = 300;
   const _diag = [];
   function diag(event, data) {

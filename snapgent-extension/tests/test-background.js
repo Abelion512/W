@@ -24,6 +24,10 @@ const listeners = [];
 const createdAlarms = [];
 const alarmListeners = [];
 const noEvent = { addListener: () => {} };
+// Map-backed local storage; seeded cadence slot must be in place BEFORE
+// background.js evaluates below so cadenceReady hydrates it (see section 7).
+const store = new Map([["zsSendNextAt", { rudder: Date.now() + 20000 }]]);
+let storageSetThrows = false;
 global.chrome = {
   runtime: {
     onMessage: { addListener: (fn) => listeners.push(fn) },
@@ -32,7 +36,21 @@ global.chrome = {
     sendMessage: () => Promise.resolve(),
   },
   tabs: { query: (_f, cb) => cb && cb([]), sendMessage: () => Promise.resolve() },
-  storage: { local: { get: (_k, cb) => cb && cb({}), set: () => {} } },
+  storage: { local: {
+    get: (k, cb) => {
+      const v = typeof k === "string" ? { [k]: store.get(k) }
+        : Array.isArray(k) ? Object.fromEntries(k.map((x) => [x, store.get(x)]))
+          : Object.fromEntries(store);
+      if (cb) cb(v);
+      return Promise.resolve(v);
+    },
+    set: (obj, cb) => {
+      if (storageSetThrows) throw new Error("storage set boom");
+      for (const [k, v] of Object.entries(obj || {})) store.set(k, v);
+      if (cb) cb();
+      return Promise.resolve();
+    },
+  } },
   alarms: {
     create: (name, info) => createdAlarms.push({ name, info }),
     onAlarm: { addListener: (fn) => alarmListeners.push(fn) },
@@ -243,6 +261,50 @@ const { send, failAllPending, pending, routeFor, markProviderLimited, isProvider
     });
     ok("empty a2a_chunk still replies ok:true", emptyReply && emptyReply.ok === true);
     ok("empty a2a_chunk does not emit a bridge frame", sent.length === 0);
+  }
+
+  // ── 7. Global per-provider send cadence gate ─────────────────────────────
+  // Rudder is seeded (now+20000 at harness setup) so its first acquire pins
+  // hydration; the simultaneous pair therefore runs on ptero. Both providers
+  // exercise the same synchronous stamp path.
+  {
+    const handler = listeners[0];
+    const acquire = (provider) => new Promise((resolve) => {
+      handler({ type: "zs-acquire-send-slot", provider }, {}, resolve);
+    });
+
+    const t0 = Date.now();
+    const seeded = await acquire("rudder");
+    ok("hydrate: seeded rudder slot delays first acquire (waitMs>10000)",
+      seeded && seeded.ok === true && seeded.waitMs > 10000, seeded);
+    ok("acquire reports gapMs in [5000,15000] and slotEpoch = start + waitMs",
+      seeded && seeded.gapMs >= 5000 && seeded.gapMs <= 15000 &&
+      seeded.slotEpoch - t0 >= seeded.waitMs && seeded.slotEpoch - t0 < seeded.waitMs + 1000,
+      seeded);
+
+    const p1 = acquire("ptero");
+    const p2 = acquire("ptero");
+    const pair = await Promise.all([p1, p2]);
+    const waits = pair.map((r) => r && r.waitMs).sort((a, b) => a - b);
+    ok("simultaneous acquires: first waitMs≈0 (<1000), second in [5000,15000]",
+      pair.every((r) => r && r.ok === true) && waits[0] < 1000 && waits[1] >= 5000 && waits[1] <= 15000,
+      pair);
+    ok("independence: ptero first acquire ≈0 despite rudder stamp",
+      pair.every((r) => r && r.ok === true) && waits[0] < 1000, pair);
+    const persisted = store.get("zsSendNextAt") || {};
+    ok("acquire persists zsSendNextAt for gated providers",
+      typeof persisted.rudder === "number" && typeof persisted.ptero === "number", persisted);
+
+    const ungated = await acquire("deepseek");
+    ok("deepseek acquire is not gated", ungated && ungated.ok === false && ungated.error === "not gated", ungated);
+
+    storageSetThrows = true;
+    const afterThrow = await acquire("rudder");
+    storageSetThrows = false;
+    ok("storage set throws: still ok:true with correct waitMs (seeded slot + gap)",
+      afterThrow && afterThrow.ok === true &&
+      afterThrow.waitMs >= seeded.waitMs + 4000 && afterThrow.waitMs <= seeded.waitMs + seeded.gapMs + 1000,
+      afterThrow);
   }
 })().catch((e) => {
   console.error(e);
