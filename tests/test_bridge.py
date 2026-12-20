@@ -652,6 +652,30 @@ class BridgeAuthTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(json.loads(await client.recv())["type"], "connected")
 
 
+class TerminalRelayTests(unittest.IsolatedAsyncioTestCase):
+    async def test_terminal_prompt_relay_requires_token_client(self):
+        manager = bridge.Bridge(token="secret-token")
+        extension, terminal = FakeClient(), FakeClient()
+        manager._client_token_auth[extension] = True
+        manager.terminal_extensions.add(extension)
+        await manager._handle_request(terminal, {"type": "terminal_prompt", "id": 7, "text": "hello", "tab_id": 12})
+        self.assertEqual(extension.sent, [])
+        self.assertEqual(terminal.sent[-1]["type"], "error")
+        manager._client_token_auth[terminal] = True
+        await manager._handle_request(terminal, {"type": "terminal_prompt", "id": 7, "text": "hello", "tab_id": 12})
+        relay = extension.sent[-1]
+        self.assertEqual(relay["type"], "terminal_prompt")
+        self.assertEqual(relay["text"], "hello")
+        self.assertEqual(relay["tab_id"], 12)
+        await manager._handle_request(extension, {"type": "terminal_event", "request_id": relay["request_id"], "event": "done", "data": "world"})
+        self.assertEqual(terminal.sent[-1]["data"], "world")
+        self.assertNotIn(relay["request_id"], manager.terminal_requests)
+        rogue = FakeClient()
+        manager._client_token_auth[rogue] = True
+        await manager._handle_request(rogue, {"type": "terminal_event", "request_id": "bogus", "event": "done", "data": "spoof"})
+        self.assertEqual(rogue.sent, [])
+
+
 class FakeClient:
     def __init__(self):
         self.sent = []

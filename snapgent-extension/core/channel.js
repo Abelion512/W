@@ -90,7 +90,7 @@ const ZSChannel = (() => {
       return () => {};
     }
     const h = handlers || {};
-    const listener = (msg) => {
+    const listener = (msg, _sender, sendResponse) => {
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "zs-status" && h.onStatus) {
         h.onStatus({
@@ -111,6 +111,12 @@ const ZSChannel = (() => {
       }
       if (msg.type === "zs-a2a-abort" && h.onA2AAbort) {
         h.onA2AAbort(msg.promptId);
+      }
+      if (msg.type === "zs-terminal-status" && h.onTerminalStatus) {
+        h.onTerminalStatus(sendResponse);
+      }
+      if (msg.type === "zs-terminal-prompt" && h.onTerminalPrompt) {
+        h.onTerminalPrompt(msg, sendResponse);
       }
     };
     runtime.onMessage.addListener(listener);
