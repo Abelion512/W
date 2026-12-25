@@ -1,0 +1,12 @@
+1. Linux native
+2. a2a (for hermes and other support platforms) and mcp for opencode.
+3. deslop-ai
+4. support all chromium (brave and chrome first)
+5. more stable.
+6. UIUX Design lebih rapi, stabil, dan konsisten.
+7. Repo, releases, docs, and etc lebih tertata seperti big repository.
+8. Tujuan utama jelas.
+9. Setiap pr ada bukti data nyata seperti gambar, diagram, table, dll berbasis data driven, bukan cuma text.
+10.  Lebih robust terhadap unstable, error, and rate limit.
+
+Salah satu goal nya, system ini harus mampu belajar sendiri sekaligus self improve memperbaiki diri secara recursive.
